@@ -51,7 +51,7 @@
   `npm run playnet:deploy-gooncitizen -- --production --accept`
   publishes the GoonCitizen application contract to both peers and Accepts it on Hub.
   Local registry cutover: `npm run playnet:deploy-gooncitizen -- --local-registry --accept`.
-- **Public relays:** operators of `relay.goon.vc` (nvm 26.13 + pm2, Caddy or
+- **Public relays:** operators of `relay.goon.vc` (nvm 26.15.1 + pm2, Caddy or
   Nginx → loopback HTTP, Peer on the dedicated NIC) read **`docs/PRODUCTION.md`**.
 
 ---
@@ -116,7 +116,7 @@ live tail). New work must protect these.
 
 ## 3. Build / run / test commands
 
-Requires **Node.js 26.13.0** (see `.nvmrc` / `package.json` `engines`). Desktop /
+Requires **Node.js 26.15.1** (see `.nvmrc` / `package.json` `engines`). Desktop /
 Fabric mesh paths need **`npm i`** (pins `@fabric/core`, `@fabric/http`,
 `@fabric/hub` from Git). **`.npmrc` sets `allow-git=all`** — npm 12+
 `allow-git=root` still fails during nested git-dep preparation of commit SHAs.
@@ -126,6 +126,7 @@ checkouts (`.core-*`). `npm test` / `test:ui` / `test:unit` / `test:relay` run
 
 ```bash
 npm i                     # Fabric git deps + Electron (dev); needs allow-git=all
+npm run setup             # node operator setup (same as the first-launch walkthrough; --help)
 npm start                 # LiveRelay → http://localhost:3041/  (dashboard home)
 npm run desktop           # Electron shell (Fabric-style; alias: start:desktop)
 npm run android:sync         # build dashboard, stage local Node tree, cap sync (see ANDROID.md)
@@ -139,6 +140,7 @@ npm run test:ui           # dashboard component trees (no browser)
 npm run test:browser      # rebuild SPA + Fabric HTTP Sandbox click suite (Chromium)
 npm run link:fabric       # repair empty npm 12 `@fabric/{core,http,hub}` dirs (or FABRIC_CORE / FABRIC_HTTP / FABRIC_HUB)
 npm run replay /path/to/Game.log
+npm run goonstrings                 # GoonStrings status per channel (install / uninstall / build --out)
 npm run discord:events -- fetch   # pull Guild Scheduled Events → discordcatalog (needs bot token)
 npm run discord:events -- graphic --fetch --png --assets  # G00N week infographic (SVG/HTML/PNG)
 npm run discord:roles-guide       # G00N Discord roles HTML guide (+ probe JSON)
@@ -182,6 +184,68 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   that every Hub lists them (`RefreshDocumentMarket` / `ListDocumentOffers`).
   `status` / `stop` / `reset [--keys]` manage the relay.
 
+- `npm run goonstrings` — `scripts/goonstrings.js`. **GoonStrings**, a
+  readability pack for the game's `global.ini` (same idea as MrKraken's
+  StarStrings, none of its strings — StarStrings has no license). Labels are
+  computed from the player's own `global.ini`, unpacked read-only from
+  `Data.p4k` (`functions/p4k.js`: ZIP64, zstd), so the pack always matches the
+  installed build (`functions/goonStrings.js`): components `Mil/1/D Tundra`
+  (class/size/grade from the item description), missiles `[EM] …` (tracking
+  signal), `Raw X` → `X (Raw)`, `Heph (Raw)`, `[!]` illegal substances. No
+  contract labels (that data is not in global.ini). `functions/goonStringsInstall.js`
+  finds channel folders (installs + the tailed Game.log's folder), reports
+  `not-installed` / `foreign` / `current` / `outdated` (game patch or rules bump:
+  marker key `GoonStrings_Build=r<rules> src=<crc>:<size>` vs the p4k entry) /
+  `modified` / `needs-config` (user.cfg lacks `g_language = english`), and
+  installs/updates/uninstalls. It writes only
+  `<channel>/data/Localization/english/global.ini` and the `g_language` line of
+  `<channel>/user.cfg`; what it replaced is backed up under
+  `stores/gooncitizen/goonstrings/` and restored on uninstall. Routes:
+  `GET …/strings`, `POST …/strings/install|uninstall { dir | channel }`
+  (desktop only; 400 on `SC_MODE=server` / Android). Settings → Game & overlay
+  → GoonStrings; LiveRelay logs a warning at start when an install is outdated.
+  Subcommands: `status` (default), `install` (alias `update`), `uninstall`,
+  `build --out <file>`; flags `--channel`, `--dir`, `--source <base.ini>`,
+  `--no-configure`, `--rules`, `--json`.
+- **Node operator setup (proposed D-024):** first launch, after the identity
+  exists, `components/NodeSetup.js` walks the player through configuring the
+  node: Welcome → System → Node (preset: player / org / relay / private) →
+  Game → Network → Sharing → Integrations → Review. It inherits Hub's
+  first-time setup (which Sensemaker also inherits): the
+  `GET /services/setup/checks` route and `{ id, label, required, ok, detail }`
+  rows, Hub's own Fabric-environment and Tor checks loaded from the installed
+  `@fabric/hub` (`functions/hubSetup.js`), and apply-once semantics (409 unless
+  `force`). Answers are settings (`functions/nodeSetup.js`, canonicalized by
+  `settingsStore.putSetting`); the marker is Store setting `nodeSetup`. Apply
+  goes live through `LiveRelay#_applySettingLive` (shared with
+  `PUT /settings/:name`). The Discord token goes to `discord.secrets.json`;
+  telemetry consent stays in its own walkthrough. `npm run setup`
+  (`scripts/setup.js`) asks the same questions in a terminal, through the
+  running app when there is one, else straight into the Store; `--yes`,
+  `--json`, `--dry-run`, `--force`, `--check`, `--desktop`. Settings → General
+  → Run setup again. Local nodes only. See `docs/NODE-SETUP.md`.
+- **Game telemetry (SC Alpha 5.0+, proposed D-023):** `services/TelemetryManager.js`
+  reads the game client's local gRPC service `sc.game.telemetry.v1`
+  (`127.0.0.1:2942`, `authorization: Bearer <passphrase>`) through Node `http2`
+  plus `functions/scTelemetry{Schema,Proto,Client,Config}.js` (no new deps).
+  Opt-in walkthrough in Settings → Game & overlay → **Game telemetry**
+  (`components/TelemetrySetup.js`; a one-time `TelemetryPrompt` on the
+  dashboard): agree to the disclosure → turn on Game Telemetry in Options ›
+  Comms, FOIP, VR & Head Tracking → paste the passphrase (or use a channel's
+  `user.cfg` line, read-only) → load in. Store setting `telemetry` (not
+  settable via `PUT /settings`); passphrase in `telemetry.secrets.json` (0600).
+  Live summary + derived events (`source: 'telemetry'`) + optional 30-day
+  journal `telemetry/journal-*.jsonl`. Derived events join the general event
+  store (`state.telemetry`) and, when the player shares logs (`shareLogsGlobal`
+  or per-peer `shareLogs`), the `SCEventBatch` uplink as the `telemetry`
+  collection; peers ingest them under the field whitelist in
+  `functions/telemetryShare.js` (D-023 amended; departs from SDK licence §5).
+  The live summary, passphrase, and journal files stay local; not sent to
+  Discord / `GameStateSnapshot` / group shares / linked signers, not folded
+  into Game.log history; never calls `TriggerGameAction` (licence §4). Routes
+  `GET|POST|DELETE /services/star-citizen/telemetry[/journal|consent|dismiss|passphrase|settings|reconnect]`
+  (desktop only). Schema tables adapt CIG's `.proto` under the Star Citizen
+  Developer Terms (`docs/licenses/`), not MIT. See `docs/STAR-CITIZEN-TELEMETRY.md`.
 - `npm run discord:events` — `scripts/discord-events.js` + `functions/discordScheduledEvents.js`.
   Uses `DISCORD_BOT_TOKEN` or Electron `stores/gooncitizen/discord.secrets.json`
   (auto-detects `~/Library/Application Support/@rsi/star-citizen/…`). Persists
@@ -315,8 +379,7 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   **Data** (journal payload) and **Fabric** (opens `/collections/fabric-message/:hash`
   when `fabricMessage.hash` is present). Journal `fabricMessage.hex` is a
   bit-identical AMP frame; collect / restore / replay those frames as a
-  `FabricMessageCollection` (`functions/fabricMessageCollection.js`, core
-  helper). Durable outbound AMP frames set header `parent` to the previous
+  `FabricMessageCollection` (`Block.messages` in `@fabric/core`). Durable outbound AMP frames set header `parent` to the previous
   `Message.id` (D-020); ping/session/peering stay genesis zeros. Collection
   records expose `id` / `parent`; `merkleRoot` is a Bitcoin-style Tree over
   sorted frame ids. `GET …/fabric/messages?format=collection` exports the local peer
@@ -476,8 +539,14 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   AMP/`Message` over TCP/NOISE — not HTTPS uplink. The hubs selectively relay
   relevant Fabric messages. Desktop listens for `P2P_PEERING_OFFER` /
   `P2P_PEER_GOSSIP`, fills open slots (`Peer._fillPeerSlots`), and may
-  auto-roster discovered non-hub peers (`discovered: true`, logs off). Optional
-  `fabricAdvertiseHost` publishes offers so others can dial you. Peers UI also
+  auto-roster discovered non-hub peers (`discovered: true`, logs off).
+  `broadcastPeering` publishes `P2P_PEERING_OFFER`s naming **rendezvous
+  nodes** (`rendezvous.hubs`): roster peers with `rendezvous: true`, on by
+  default for relay.goon.vc, hub.goon.vc and hub.fabric.pub (Peers →
+  "Use as a rendezvous" per peer; `FabricNetwork.DEFAULT_RENDEZVOUS`). A
+  receiver of an offer with no direct address dials one of them (unless it
+  already shares one) and reaches the announcer through its relay. Optional
+  `fabricAdvertiseHost` adds a direct dial address to the offer. Peers UI also
   **observes** Hub HTTP `GET /services/peering` on each hub (TCP + WebRTC
   registration counts — browser mesh is not dialed from desktop). Parsed log
   events (`SCEventBatch` / `GameStateSnapshot`) are **opt-in**: default
@@ -731,8 +800,7 @@ Which wire to use is **[`docs/API-SURFACES.md`](docs/API-SURFACES.md)** — not
   `collectionRecords`, `hubContractsClient` (plus `federationVault`,
   `federationRegistry`, `federationContractInvite`). The plan: replace this
   tree's own copies (`functions/collectionRecords.js`, group wallet / withdrawal
-  rows, the group Log journal rows, `functions/fabricMessageCollection.js`
-  links) with those, extending `collectionRecords.KINDS` with group, mission,
+  rows, the group Log journal rows) with those, extending `collectionRecords.KINDS` with group, mission,
   person, location; keep GoonCitizen's React components and Statechain data.
   `federationView.vaultRows` / `signerList` already read a group wallet as
   `GET …/groups/:id/wallet` serves it (`address`, `keys`, `previous`).
@@ -748,7 +816,11 @@ Which wire to use is **[`docs/API-SURFACES.md`](docs/API-SURFACES.md)** — not
   Do **not** add new runtime deps without a strong reason. Prefer Node built-ins
   for leaf helpers. New suites use Node's built-in runner; mocha remains for a
   few legacy Hub construction tests.
-- **The log is read-only, always.** Never write to or modify the SC install.
+- **The log is read-only, always.** Never write to or modify the SC install,
+  with one exception: GoonStrings, on the player's explicit Install, writes
+  `data/Localization/english/global.ini` and the `g_language` line of
+  `user.cfg` in that channel folder (backed up, undone by Uninstall).
+  Game.log and Data.p4k are only ever read.
 - **Parser honesty — `verified` flag:** every parser rule is tagged `verified:true`
   (confirmed against a real `Game.log`) or `verified:false` (built from
   documented/community format, not yet confirmed). **Do not flip a rule to
@@ -782,11 +854,13 @@ Discord webhook into a tracked file.**
 | `DEVELOPERS.md` / `CONTRIBUTING.md` | Call for G00N SQUAD, PERMAFLEET, and other orgs (fork + Fabric mesh). |
 | `docs/APPLICATION.md` | Why LiveRelay is the application basis (artifacts vs Hub / core / blank Peer). |
 | `docs/INTELLIGENCE.md` | Downstream orgs: Groups as the org, `settings/local.js` whitelabel. |
-| `docs/PRODUCTION.md` | Public relay operators (`relay.goon.vc`): nvm 26.13, pm2, Caddy or Nginx, Peer bind. |
+| `docs/NODE-SETUP.md` | First-launch node operator setup and `npm run setup` (inherits Hub's setup). |
+| `docs/STAR-CITIZEN-TELEMETRY.md` | SC 5.0 game telemetry: sources, walkthrough, data handling, wire, SDK licence. |
+| `docs/PRODUCTION.md` | Public relay operators (`relay.goon.vc`): nvm 26.15.1, pm2, Caddy or Nginx, Peer bind. |
 | `@fabric/core` `docs/TYPES_AND_SERVICES.md` | Suite `types/` + `services/` layering (core / http / Hub / Passport / this app). |
 | `CONTINUE.md` | Quick-start — **partially stale** (still describes M1 `app/`); prefer §3. |
 | `PROGRESS.md` | Milestone + retrospective trail (newest first). The live status log. |
-| `DECISIONS.md` | ADRs — the *why* (D-001…D-022; note D-002 amended by D-009/D-010). |
+| `DECISIONS.md` | ADRs — the *why* (D-001…D-024; note D-002 amended by D-009/D-010). |
 | `SOLUTION-BRIEF.md` | Plain-English product brief for org leadership. |
 | `DESIGN-missions-mvp.md` | Technical design for the mission register (M5). |
 | `DESIGN-distributed.md` | Design-only: optional federated/decentralized future (D-004). |

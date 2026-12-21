@@ -9,8 +9,8 @@
  */
 
 const commit = require('./contractMessageCommit');
-const { MESSAGE_RECEIPT: RECEIPT_TAG } = require('@fabric/core/functions/signingTags');
-const { pubkeyXOnly } = require('@fabric/core/functions/pubkey');
+const { MESSAGE_RECEIPT: RECEIPT_TAG } = require('@fabric/core/types/key').TAGS;
+const { pubkeyXOnly } = require('@fabric/core/types/key');
 
 /**
  * BIP340 hex signature over the MessageReceipt id (wire hash).

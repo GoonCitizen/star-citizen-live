@@ -86,6 +86,37 @@ describe('Wallet tab', () => {
 });
 
 describe('Group Bitcoin panel', () => {
+  it('shows the signer change behind the vault and announced changes not synced yet', () => {
+    const panel = new GroupBitcoinPanel({
+      wallet: {
+        groupId: 'group-1',
+        federationId: 'fe'.repeat(32),
+        address: ADDR,
+        mode: 'federation',
+        threshold: 2,
+        keys: ['a', 'b', 'c'],
+        viewerIsSigner: false,
+        supersedes: 'ab'.repeat(32),
+        announcedBy: ['cd'.repeat(32)],
+        pendingMemberships: [{ id: 'ef'.repeat(32), remove: '02' + 'aa'.repeat(32), threshold: 2, announcedBy: ['cd'.repeat(32), '12'.repeat(32)] }],
+        previous: []
+      },
+      bitcoinEnable: false
+    });
+    const text = textOf(panel.render());
+    assert.match(text, /replaced .* after a signer change/);
+    assert.match(text, /1 signer announced it/);
+    assert.match(text, /2 signers announced a change to remove a signer/);
+  });
+
+  it('says nothing about signer changes for a first vault', () => {
+    const panel = new GroupBitcoinPanel({
+      wallet: { groupId: 'g', federationId: 'fe'.repeat(32), address: ADDR, mode: 'federation', threshold: 1, keys: ['a'], previous: [] },
+      bitcoinEnable: false
+    });
+    assert.doesNotMatch(textOf(panel.render()), /signer change|announced/);
+  });
+
   it('shows address, copy, and withdraw for a signer when Bitcoin is on', () => {
     const panel = new GroupBitcoinPanel({
       wallet: {

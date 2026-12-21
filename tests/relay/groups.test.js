@@ -9,7 +9,7 @@ const Group = require('../../types/Group');
 const GroupManager = require('../../services/GroupManager');
 const { createIdentity, signEnvelope, keyFromIdentity } = require('../../functions/identity');
 const { passportLogin } = require('../helpers/passportLogin');
-const { FEDERATION_WITNESS } = require('@fabric/core/functions/signingTags');
+const { FEDERATION_WITNESS } = require('@fabric/core/types/key').TAGS;
 
 const BASE = '/services/star-citizen';
 
@@ -74,18 +74,29 @@ test('GroupManager lifecycle: create, add/remove member, audit chain', async () 
   assert.ok(g.id);
   assert.deepStrictEqual(new Set(g.members), new Set([a.pubkey, b.pubkey]));
 
-  await gm.addMember(g.id, c.pubkey, b.pubkey); // member adds member
-  assert.strictEqual(gm.getGroup(g.id).members.length, 3);
+  await gm.addMember(g.id, c.pubkey, b.pubkey); // member adds a reader
+  const added = gm.getGroup(g.id);
+  assert.strictEqual(added.members.length, 3);
+  assert.strictEqual(added.isSigner(c.pubkey), false);
 
   await assert.rejects(gm.addMember(g.id, createIdentity().pubkey, createIdentity().pubkey), /forbidden/);
-  await assert.rejects(gm.removeMember(g.id, c.pubkey, b.pubkey), /only the creator/);
-  await gm.removeMember(g.id, c.pubkey, a.pubkey);
+  await assert.rejects(gm.removeMember(g.id, c.pubkey, c.pubkey), /only signers/);
+  await gm.removeMember(g.id, c.pubkey, b.pubkey);
   assert.strictEqual(gm.getGroup(g.id).members.length, 2);
   await assert.rejects(gm.removeMember(g.id, a.pubkey, a.pubkey), /creator cannot be removed/);
 
+  await gm.addMember(g.id, c.pubkey, a.pubkey);
+  await gm.promoteMember(g.id, c.pubkey, b.pubkey);
+  assert.strictEqual(gm.getGroup(g.id).isSigner(c.pubkey), true);
+  assert.deepStrictEqual(gm.groupsFor(b.pubkey).map((x) => x.id), [g.id]);
+  await gm.removeMember(g.id, b.pubkey, a.pubkey);
+  const left = gm.getGroup(g.id);
+  assert.ok(!left.members.includes(b.pubkey));
+  assert.ok(left.threshold <= left.validators.length);
+  assert.deepStrictEqual(gm.groupsFor(b.pubkey).map((x) => x.id), []);
+
   assert.strictEqual(gm.verifyAudit(), true);
   assert.ok(gm.audit.length >= 3);
-  assert.deepStrictEqual(gm.groupsFor(b.pubkey).map((x) => x.id), [g.id]);
 });
 
 test('GroupManager subgroups: parentId, tree membership, depth guard', async () => {

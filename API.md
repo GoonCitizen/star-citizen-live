@@ -23,16 +23,15 @@ Missions can be accepted by signing with secp256k1 or Musig2 multisig.</p>
 <dt><a href="#MarketManager">MarketManager</a></dt>
 <dd></dd>
 <dt><a href="#MissionManager">MissionManager</a></dt>
-<dd><p>Mission Manager service.
-Handles mission lifecycle, applications, and cryptographic verification.
-Supports both single secp256k1 signatures and Musig2 multisig.</p>
-</dd>
+<dd></dd>
 <dt><a href="#SnapshotManager">SnapshotManager</a></dt>
 <dd></dd>
 <dt><a href="#StarCitizen">StarCitizen</a> ⇐ <code>Hub</code></dt>
 <dd><p>Core service for Star Citizen.
 Provides a Fabric-compatible declarative API with Discord integration.</p>
 </dd>
+<dt><a href="#TelemetryManager">TelemetryManager</a></dt>
+<dd></dd>
 </dl>
 
 ## Constants
@@ -41,8 +40,13 @@ Provides a Fabric-compatible declarative API with Discord integration.</p>
 <dt><a href="#crypto">crypto</a></dt>
 <dd><p>Group — a member-created unit backed by a k-of-n Schnorr multisig of <strong>signers</strong>.</p>
 <p><code>members</code> = all participants (readers + signers).
-<code>validators</code> = signing federation (proposedPolicy.validators); tip / wallet / threshold.
+<code>validators</code> = signers&#39; identity keys (proposedPolicy.validators); tip / threshold.
 Read-only members are in <code>members</code> but not <code>validators</code>.</p>
+<p>The group&#39;s Fabric Federation is the core descriptor
+(<code>Federation.buildDescriptor</code>) over the signers&#39; cosigner keys, built by
+<code>services/GroupWallets#descriptor</code>. Identity keys never hold funds, so this
+type only checks k-of-n identity attestations, with core&#39;s stateless
+federation-witness verifier.</p>
 </dd>
 <dt><a href="#fs">fs</a></dt>
 <dd><p>Store — keyed-collection persistence for the mission register + groups.</p>
@@ -154,9 +158,12 @@ messages are signed by the cosigner key.</p>
 federation id and vault). Every descriptor seen for a group is kept, so
 coins left on an earlier vault can still be withdrawn by its signers.</p>
 <p>Group membership is GoonCitizen&#39;s own (GroupChange); federation invites
-and responses are not used here. Withdrawal requests, signatures,
-broadcast notices, and sync travel as <code>CONTRACT_MESSAGE</code> under the
-federation id.</p>
+and responses are not used here. A one-key signer change is announced
+with core&#39;s <code>FederationMembership</code> (<code>Federation.membershipMessage</code>),
+signed by a signer of the federation it replaces, so every member can
+check the new vault against <code>Federation.successor</code>. Withdrawal requests,
+signatures, broadcast notices, membership, and sync travel as
+<code>CONTRACT_MESSAGE</code> under the federation id.</p>
 </dd>
 <dt><a href="#http">http</a></dt>
 <dd><p>Star Citizen Live — LiveRelay (dashboard, register, Fabric Peer ingest).</p>
@@ -226,6 +233,9 @@ auditable; settlement happens out-of-band.</li>
 <p><code>rpc</code> is any <code>(method, params) =&gt; Promise&lt;result&gt;</code> — on goon.vc it wraps
 the Hub&#39;s managed bitcoind (<code>@fabric/core</code> Bitcoin <code>_makeRPCRequest</code>).</p>
 </dd>
+<dt><a href="#DUST_SATS">DUST_SATS</a></dt>
+<dd><p>Below this a change output is not worth creating; it goes to the payee.</p>
+</dd>
 <dt><a href="#fs">fs</a></dt>
 <dd><p>SnapshotManager — periodic screen snapshots of player activity.</p>
 <p>Captures a reduced-size JPEG on a configurable interval (default 10 s,
@@ -238,6 +248,28 @@ exceeds a disk cap, keeping requirements low.</p>
 <p>The capture function is injected by the host (Electron main uses
 <code>screenshot-desktop</code> + <code>nativeImage</code> downscaling); without one — pure
 browser/server sessions — the manager stays idle.</p>
+</dd>
+<dt><a href="#fs">fs</a></dt>
+<dd><p>TelemetryManager — reads Star Citizen&#39;s game telemetry service (Alpha 5.0+,
+<code>sc.game.telemetry.v1</code>) and keeps it on this computer.</p>
+<p>What it does:</p>
+<ul>
+<li>streams frames from the game client (<code>functions/scTelemetryClient.js</code>)
+once the player has agreed to the disclosure and pasted the passphrase;</li>
+<li>keeps the latest state as a compact <code>live</code> summary (ship, flight,
+quantum travel, vitals, location, tracked contract, game state);</li>
+<li>turns state changes and the frame&#39;s discrete events into a local event
+list (spawn / death / downed / seat, vehicle, quantum travel, location,
+jurisdiction, contract, CrimeStat, aUEC) and, if the player keeps the
+journal on, appends them to day files under
+<code>&lt;store root&gt;/telemetry/journal-YYYY-MM-DD.jsonl</code> (kept <code>retentionDays</code>).</li>
+</ul>
+<p>What it never does (Star Citizen Developer Terms §4–5): send telemetry off
+this device (no Fabric gossip, Discord, relay snapshot, cluster sync or
+group share reads from here), pool it with other players, or trigger game
+actions. Events carry <code>source: &#39;telemetry&#39;</code> so nothing downstream can
+mistake them for Game.log evidence.</p>
+<p>Events: <code>status</code>, <code>live</code> (summary), <code>event</code> (derived event).</p>
 </dd>
 </dl>
 
@@ -261,6 +293,18 @@ browser/server sessions — the manager stays idle.</p>
 </dd>
 <dt><a href="#registerKv">registerKv(registerStore, [collection])</a> ⇒ <code>Object</code></dt>
 <dd><p><code>{ get, set }</code> over one register Store collection.</p>
+</dd>
+<dt><a href="#payoutAddressOf">payoutAddressOf(value)</a> ⇒ <code>string</code> | <code>null</code></dt>
+<dd><p>The claimant&#39;s payout address, or null when absent or not address-shaped
+(bech32 / base58; bitcoind checks it again when the payout is built).</p>
+</dd>
+<dt><a href="#summarize">summarize(frame, [contract])</a> ⇒ <code>Object</code></dt>
+<dd><p>Compact, UI-sized view of one frame plus the last contract details seen
+(the game sends <code>details</code> once per revision).</p>
+</dd>
+<dt><a href="#diffEvents">diffEvents(prev, next, frame)</a> ⇒ <code>Array.&lt;Object&gt;</code></dt>
+<dd><p>Events from one frame: the frame&#39;s own discrete events plus changes
+against the previous summary.</p>
 </dd>
 </dl>
 
@@ -418,8 +462,7 @@ Stops monitoring the game log and stops HTTP server if running.
     * [.includes()](#Group+includes) ⇒ <code>Boolean</code>
     * [.isSigner()](#Group+isSigner) ⇒ <code>Boolean</code>
     * [.isReader()](#Group+isReader)
-    * [.federation()](#Group+federation)
-    * [.verifyMultiSignature()](#Group+verifyMultiSignature)
+    * [.verifyMultiSignature(multiSig, [threshold])](#Group+verifyMultiSignature) ⇒ <code>boolean</code>
 
 <a name="new_Group_new"></a>
 
@@ -445,18 +488,19 @@ Stops monitoring the game log and stops HTTP server if running.
 Member but not a signer.
 
 **Kind**: instance method of [<code>Group</code>](#Group)  
-<a name="Group+federation"></a>
-
-### group.federation()
-Lazily build the Fabric Federation for the **signer** set.
-
-**Kind**: instance method of [<code>Group</code>](#Group)  
 <a name="Group+verifyMultiSignature"></a>
 
-### group.verifyMultiSignature()
-Verify a k-of-n multisignature against **signers** + threshold.
+### group.verifyMultiSignature(multiSig, [threshold]) ⇒ <code>boolean</code>
+Verify a k-of-n multisignature from the **signers**' identity keys
+(BIP340 under core's federation-witness tag).
 
 **Kind**: instance method of [<code>Group</code>](#Group)  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| multiSig | <code>Object</code> | `{ message, signatures: { <pubkey>: <hex|Buffer> } }` |
+| [threshold] | <code>number</code> | Defaults to the group threshold |
+
 <a name="Mission"></a>
 
 ## Mission ⇐ <code>Entity</code>
@@ -1846,6 +1890,7 @@ Every identity grant and revoke this app holds, as `fabric:` frames (to gossip).
     * [.request(group, actor, opts)](#GroupWallets+request) ⇒ <code>Promise.&lt;Object&gt;</code>
     * [.approve(group, requestId, actor, [opts])](#GroupWallets+approve) ⇒ <code>Promise.&lt;Object&gt;</code>
     * [.receive(body, signer)](#GroupWallets+receive) ⇒ <code>Promise.&lt;boolean&gt;</code>
+    * [.pendingMemberships(groupId)](#GroupWallets+pendingMemberships) ⇒ <code>Array.&lt;Object&gt;</code>
     * [._knownFederation()](#GroupWallets+_knownFederation)
 
 <a name="new_GroupWallets_new"></a>
@@ -2002,6 +2047,18 @@ Handle a federation `CONTRACT_MESSAGE` body from the mesh.
 | --- | --- | --- |
 | body | <code>Object</code> |  |
 | signer | <code>string</code> | verified frame author |
+
+<a name="GroupWallets+pendingMemberships"></a>
+
+### groupWallets.pendingMemberships(groupId) ⇒ <code>Array.&lt;Object&gt;</code>
+Signer changes announced by a signer that this node's group state does
+not show yet.
+
+**Kind**: instance method of [<code>GroupWallets</code>](#GroupWallets)  
+
+| Param | Type |
+| --- | --- |
+| groupId | <code>string</code> | 
 
 <a name="GroupWallets+_knownFederation"></a>
 
@@ -2279,10 +2336,6 @@ signatures; `ctx` is this node's chain view showing the penalty confirmed.
 <a name="MissionManager"></a>
 
 ## MissionManager
-Mission Manager service.
-Handles mission lifecycle, applications, and cryptographic verification.
-Supports both single secp256k1 signatures and Musig2 multisig.
-
 **Kind**: global class  
 
 * [MissionManager](#MissionManager)
@@ -2738,14 +2791,129 @@ Services can override this method to declare their UI components.
 
 **Kind**: instance method of [<code>StarCitizen</code>](#StarCitizen)  
 **Returns**: <code>Object</code> \| <code>null</code> - UI component configuration or null  
+<a name="TelemetryManager"></a>
+
+## TelemetryManager
+**Kind**: global class  
+
+* [TelemetryManager](#TelemetryManager)
+    * [new TelemetryManager(opts)](#new_TelemetryManager_new)
+    * [.start()](#TelemetryManager+start)
+    * [.journal([opts])](#TelemetryManager+journal) ⇒ <code>Array.&lt;Object&gt;</code>
+    * [.status([opts])](#TelemetryManager+status)
+    * [.accept()](#TelemetryManager+accept)
+    * [.dismissPrompt()](#TelemetryManager+dismissPrompt)
+    * [.setPassphrase(d)](#TelemetryManager+setPassphrase)
+    * [.update(patch)](#TelemetryManager+update)
+    * [.reconnect()](#TelemetryManager+reconnect)
+    * [.revoke()](#TelemetryManager+revoke)
+
+<a name="new_TelemetryManager_new"></a>
+
+### new TelemetryManager(opts)
+
+| Param | Type | Description |
+| --- | --- | --- |
+| opts | <code>Object</code> |  |
+| [opts.settingsDir] | <code>string</code> | store root (passphrase file + journal) |
+| opts.loadSettings | <code>function</code> | read the stored `telemetry` setting |
+| opts.saveSettings | <code>function</code> | persist it |
+| [opts.findChannels] | <code>function</code> |  |
+| [opts.retentionDays] | <code>number</code> | journal day files kept (default 30) |
+
+<a name="TelemetryManager+start"></a>
+
+### telemetryManager.start()
+Start streaming when the player has agreed and a passphrase is stored.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+<a name="TelemetryManager+journal"></a>
+
+### telemetryManager.journal([opts]) ⇒ <code>Array.&lt;Object&gt;</code>
+Journal events, newest last.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| [opts] | <code>Object</code> |  |
+| [opts.limit] | <code>number</code> | default 500 |
+
+<a name="TelemetryManager+status"></a>
+
+### telemetryManager.status([opts])
+Everything the setup walkthrough and the live panel need. Never includes
+a passphrase.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| [opts] | <code>Object</code> |  |
+| [opts.probe] | <code>boolean</code> | check whether the port answers (default true) |
+
+<a name="TelemetryManager+accept"></a>
+
+### telemetryManager.accept()
+The player agreed to the disclosure.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+<a name="TelemetryManager+dismissPrompt"></a>
+
+### telemetryManager.dismissPrompt()
+Hide the dashboard prompt without setting anything up.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+<a name="TelemetryManager+setPassphrase"></a>
+
+### telemetryManager.setPassphrase(d)
+Store the passphrase, pasted or read from a channel's user.cfg on the
+player's request, then (re)connect.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| d | <code>Object</code> |  |
+| [d.passphrase] | <code>string</code> |  |
+| [d.fromUserCfg] | <code>string</code> | channel dir whose user.cfg holds it |
+
+<a name="TelemetryManager+update"></a>
+
+### telemetryManager.update(patch)
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| patch | <code>Object</code> | `{ address?, journal? }` |
+
+<a name="TelemetryManager+reconnect"></a>
+
+### telemetryManager.reconnect()
+Retry the connection now.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
+<a name="TelemetryManager+revoke"></a>
+
+### telemetryManager.revoke()
+Withdraw consent: stop, forget the passphrase, delete the journal and
+everything held in memory.
+
+**Kind**: instance method of [<code>TelemetryManager</code>](#TelemetryManager)  
 <a name="crypto"></a>
 
 ## crypto
 Group — a member-created unit backed by a k-of-n Schnorr multisig of **signers**.
 
 `members` = all participants (readers + signers).
-`validators` = signing federation (proposedPolicy.validators); tip / wallet / threshold.
+`validators` = signers' identity keys (proposedPolicy.validators); tip / threshold.
 Read-only members are in `members` but not `validators`.
+
+The group's Fabric Federation is the core descriptor
+(`Federation.buildDescriptor`) over the signers' cosigner keys, built by
+`services/GroupWallets#descriptor`. Identity keys never hold funds, so this
+type only checks k-of-n identity attestations, with core's stateless
+federation-witness verifier.
 
 **Kind**: global constant  
 <a name="fs"></a>
@@ -2904,9 +3072,12 @@ federation id and vault). Every descriptor seen for a group is kept, so
 coins left on an earlier vault can still be withdrawn by its signers.
 
 Group membership is GoonCitizen's own (GroupChange); federation invites
-and responses are not used here. Withdrawal requests, signatures,
-broadcast notices, and sync travel as `CONTRACT_MESSAGE` under the
-federation id.
+and responses are not used here. A one-key signer change is announced
+with core's `FederationMembership` (`Federation.membershipMessage`),
+signed by a signer of the federation it replaces, so every member can
+check the new vault against `Federation.successor`. Withdrawal requests,
+signatures, broadcast notices, membership, and sync travel as
+`CONTRACT_MESSAGE` under the federation id.
 
 **Kind**: global constant  
 <a name="http"></a>
@@ -3006,6 +3177,12 @@ Modes:
 the Hub's managed bitcoind (`@fabric/core` Bitcoin `_makeRPCRequest`).
 
 **Kind**: global constant  
+<a name="DUST_SATS"></a>
+
+## DUST\_SATS
+Below this a change output is not worth creating; it goes to the payee.
+
+**Kind**: global constant  
 <a name="fs"></a>
 
 ## fs
@@ -3022,6 +3199,32 @@ exceeds a disk cap, keeping requirements low.
 The capture function is injected by the host (Electron main uses
 `screenshot-desktop` + `nativeImage` downscaling); without one — pure
 browser/server sessions — the manager stays idle.
+
+**Kind**: global constant  
+<a name="fs"></a>
+
+## fs
+TelemetryManager — reads Star Citizen's game telemetry service (Alpha 5.0+,
+`sc.game.telemetry.v1`) and keeps it on this computer.
+
+What it does:
+- streams frames from the game client (`functions/scTelemetryClient.js`)
+  once the player has agreed to the disclosure and pasted the passphrase;
+- keeps the latest state as a compact `live` summary (ship, flight,
+  quantum travel, vitals, location, tracked contract, game state);
+- turns state changes and the frame's discrete events into a local event
+  list (spawn / death / downed / seat, vehicle, quantum travel, location,
+  jurisdiction, contract, CrimeStat, aUEC) and, if the player keeps the
+  journal on, appends them to day files under
+  `<store root>/telemetry/journal-YYYY-MM-DD.jsonl` (kept `retentionDays`).
+
+What it never does (Star Citizen Developer Terms §4–5): send telemetry off
+this device (no Fabric gossip, Discord, relay snapshot, cluster sync or
+group share reads from here), pool it with other players, or trigger game
+actions. Events carry `source: 'telemetry'` so nothing downstream can
+mistake them for Game.log evidence.
+
+Events: `status`, `live` (summary), `event` (derived event).
 
 **Kind**: global constant  
 <a name="dmChannelKey"></a>
@@ -3066,6 +3269,46 @@ Namespaces:
 | --- | --- | --- |
 | registerStore | <code>object</code> | `types/Store.js` |
 | [collection] | <code>string</code> |  |
+
+<a name="payoutAddressOf"></a>
+
+## payoutAddressOf(value) ⇒ <code>string</code> \| <code>null</code>
+The claimant's payout address, or null when absent or not address-shaped
+(bech32 / base58; bitcoind checks it again when the payout is built).
+
+**Kind**: global function  
+
+| Param | Type |
+| --- | --- |
+| value | <code>\*</code> | 
+
+<a name="summarize"></a>
+
+## summarize(frame, [contract]) ⇒ <code>Object</code>
+Compact, UI-sized view of one frame plus the last contract details seen
+(the game sends `details` once per revision).
+
+**Kind**: global function  
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| frame | <code>Object</code> |  | decoded TelemetryStreamResponse |
+| [contract] | <code>Object</code> | <code></code> | last `{ revision, details }` (ContractDetails) received |
+
+<a name="diffEvents"></a>
+
+## diffEvents(prev, next, frame) ⇒ <code>Array.&lt;Object&gt;</code>
+Events from one frame: the frame's own discrete events plus changes
+against the previous summary.
+
+**Kind**: global function  
+**Returns**: <code>Array.&lt;Object&gt;</code> - events without `ts`  
+
+| Param | Type | Description |
+| --- | --- | --- |
+| prev | <code>Object</code> | previous summary (or null) |
+| next | <code>Object</code> | this frame's summary |
+| frame | <code>Object</code> | decoded frame |
 
 <a name="StarCitizenActivity"></a>
 

@@ -9,6 +9,7 @@
  */
 
 const React = require('react');
+const { signerRows, vaultRows, withdrawalRows } = require('@fabric/hub/functions/federationView');
 
 const BASE = '/services/star-citizen';
 
@@ -32,6 +33,9 @@ const CSS = `
   .gbp-table th{color:var(--muted);font-weight:600}
   .gbp-mono{font-family:'Cascadia Code',Consolas,monospace;font-size:11px;word-break:break-all}
   .gbp-h{font-size:12px;font-weight:600;color:var(--muted);margin:4px 0 0}
+  .gbp-change{font-size:12.5px;line-height:1.5;color:var(--text);margin:0;padding:7px 10px;border-radius:7px;
+    background:rgba(56,139,253,.08);border:1px solid rgba(56,139,253,.25)}
+  .gbp-change.pending{background:rgba(210,153,34,.1);border-color:rgba(210,153,34,.35)}
   .gbp-form{display:grid;gap:8px;grid-template-columns:minmax(200px,2fr) minmax(110px,1fr) minmax(90px,1fr) auto;align-items:end}
   .gbp-form label{display:grid;gap:4px;font-size:11.5px;color:var(--muted)}
   .gbp-form input{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 8px;font-size:12px;min-width:0}
@@ -209,13 +213,18 @@ class GroupBitcoinPanel extends React.Component {
         React.createElement('tbody', null,
           list.slice(0, 40).map((w) => {
             const signers = Array.isArray(w.signers) ? w.signers : [];
+            const progress = withdrawalRows({
+              threshold: w.threshold != null ? w.threshold : (gw.threshold || 1),
+              keys: gw.keys,
+              withdrawals: [w]
+            }, gw.viewerKey)[0];
             const canSign = w.status === 'pending' && this.viewerSigns(w.federationId) &&
               !signers.includes(gw.viewerKey);
             const txid = w.broadcastTxid || w.finalTxid || w.reportedTxid;
             return React.createElement('tr', { key: w.id },
               React.createElement('td', null, SATS(w.amountSats)),
               React.createElement('td', { className: 'gbp-mono', title: w.destinationAddress }, w.destinationAddress),
-              React.createElement('td', null, `${signers.length} of ${w.threshold != null ? w.threshold : '?'}`),
+              React.createElement('td', null, progress ? progress.progress : `${signers.length} of ${w.threshold != null ? w.threshold : '?'}`),
               React.createElement('td', null,
                 STATUS_LABEL[w.status] || w.status,
                 txid ? React.createElement('div', { className: 'gbp-mono', title: txid }, shortTx(txid)) : null,
@@ -236,6 +245,33 @@ class GroupBitcoinPanel extends React.Component {
     );
   }
 
+  /**
+   * One line per signer change: the change that made this vault, and any
+   * change a signer announced that this node's group state does not show yet.
+   * @param {Object} gw Wallet view
+   * @returns {Object|null}
+   */
+  renderSignerChange (gw) {
+    const pending = Array.isArray(gw.pendingMemberships) ? gw.pendingMemberships : [];
+    const announced = Array.isArray(gw.announcedBy) ? gw.announcedBy.length : 0;
+    const rows = [];
+    if (gw.supersedes) {
+      rows.push(React.createElement('p', { key: 'current', className: 'gbp-change', title: gw.supersedes },
+        `This vault replaced ${shortTx(gw.supersedes)} after a signer change. ` +
+        (announced
+          ? `${announced} signer${announced === 1 ? '' : 's'} announced it to the group.`
+          : 'Not announced yet: a signer of the earlier vault announces it when they open this wallet.')));
+    }
+    for (const m of pending) {
+      const what = m.add ? 'add a signer' : (m.remove ? 'remove a signer' : 'change signers');
+      const n = Array.isArray(m.announcedBy) ? m.announcedBy.length : 0;
+      rows.push(React.createElement('p', { key: m.id, className: 'gbp-change pending', title: m.id },
+        `${n} signer${n === 1 ? '' : 's'} announced a change to ${what}. ` +
+        'This node will use the new vault once the group change reaches it.'));
+    }
+    return rows.length ? React.createElement(React.Fragment, null, rows) : null;
+  }
+
   render () {
     const gw = this.props.wallet;
     if (!gw) {
@@ -251,7 +287,25 @@ class GroupBitcoinPanel extends React.Component {
     const history = Array.isArray(gw.history) && gw.history.length
       ? gw.history
       : (Array.isArray(gw.utxos) ? gw.utxos : []);
-    const previous = (Array.isArray(gw.previous) ? gw.previous : []).filter((p) => !bitcoinOn || p.balanceSats == null || p.balanceSats > 0);
+    const vaultView = vaultRows({
+      vaultAddress: gw.address,
+      address: gw.address,
+      keys: gw.keys,
+      threshold: gw.threshold,
+      balanceSats: gw.balanceSats,
+      utxos: gw.utxos,
+      previous: gw.previous,
+      federationId: gw.federationId
+    });
+    const previous = (Array.isArray(gw.previous) ? gw.previous : []).filter((p) => {
+      if (!bitcoinOn || p.balanceSats == null || p.balanceSats > 0) return true;
+      return false;
+    });
+    const signerLine = signerRows({
+      keys: gw.keys,
+      threshold: gw.threshold,
+      vaultAddress: gw.address
+    }, gw.viewerKey);
 
     return React.createElement('div', {
       className: ['gbp', this.props.className].filter(Boolean).join(' ')
@@ -266,6 +320,12 @@ class GroupBitcoinPanel extends React.Component {
           : null,
         bitcoinOn && gw.balanceSource
           ? React.createElement('span', null, 'scan ', React.createElement('b', null, gw.balanceSource))
+          : null,
+        signerLine.length
+          ? React.createElement('span', null, 'keys ', signerLine.map((row) => row.short).join(', '))
+          : null,
+        vaultView.length
+          ? React.createElement('span', null, 'vaults ', React.createElement('b', null, String(vaultView.length)))
           : null
       ),
 
@@ -279,6 +339,8 @@ class GroupBitcoinPanel extends React.Component {
       gw.balanceError && bitcoinOn
         ? React.createElement('p', { className: 'gbp-err' }, gw.balanceError)
         : null,
+
+      this.renderSignerChange(gw),
 
       gw.address
         ? React.createElement(React.Fragment, null,
@@ -354,6 +416,11 @@ class GroupBitcoinPanel extends React.Component {
             React.createElement('span', { className: 'gbp-mono', title: p.address }, p.address),
             React.createElement('span', null, `${p.threshold}-of-${(p.keys || []).length}`),
             bitcoinOn && p.balanceSats != null ? React.createElement('b', null, SATS(p.balanceSats)) : null,
+            p.spendableWithoutRemoved === true
+              ? React.createElement('span', null, 'The remaining signers can spend this vault.')
+              : (p.spendableWithoutRemoved === false
+                ? React.createElement('span', null, 'A removed signer can still block this vault.')
+                : null),
             this.viewerSigns(p.federationId) && !this.state.form
               ? React.createElement('button', {
                 type: 'button',

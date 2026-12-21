@@ -34,7 +34,7 @@ const EventEmitter = require('events');
 const secp256k1 = require('tiny-secp256k1');
 const Actor = require('@fabric/core/types/actor');
 const { verifyAggregatedSchnorr } = require('@fabric/core/functions/musig2');
-const { FEDERATION_WITNESS } = require('@fabric/core/functions/signingTags');
+const { FEDERATION_WITNESS } = require('@fabric/core/types/key').TAGS;
 const { Store } = require('../types/Store');
 
 // Local Types
@@ -51,6 +51,20 @@ const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex'
  * Handles mission lifecycle, applications, and cryptographic verification.
  * Supports both single secp256k1 signatures and Musig2 multisig.
  */
+/**
+ * The claimant's payout address, or null when absent or not address-shaped
+ * (bech32 / base58; bitcoind checks it again when the payout is built).
+ * @param {*} value
+ * @returns {string|null}
+ */
+function payoutAddressOf (value) {
+  const a = String(value || '').trim();
+  if (!a) return null;
+  if (/^(bc|tb|bcrt)1[02-9ac-hj-np-z]{8,87}$/i.test(a)) return a;
+  if (/^[123mn][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a)) return a;
+  return null;
+}
+
 class MissionManager extends EventEmitter {
   /**
    * Create a MissionManager instance.
@@ -502,6 +516,7 @@ class MissionManager extends EventEmitter {
       note: claim.note || '',
       evidence: Array.isArray(claim.evidence) ? claim.evidence : [],
       completionGroupId: claim.completionGroupId ? String(claim.completionGroupId) : null,
+      payoutAddress: payoutAddressOf(claim.payoutAddress),
       status: 'pending',
       claimedAt: claim.claimedAt || new Date().toISOString(),
       source: 'remote'
@@ -774,6 +789,8 @@ class MissionManager extends EventEmitter {
         }
       }
     }
+    const payoutAddress = payoutAddressOf(data.payoutAddress);
+    if (data.payoutAddress && !payoutAddress) throw new Error('payout address is not a Bitcoin address');
     const id = data.id || this._id('claim');
     const claim = {
       id,
@@ -782,6 +799,7 @@ class MissionManager extends EventEmitter {
       note: data.note || '',
       evidence: Array.isArray(data.evidence) ? data.evidence : [],
       completionGroupId,
+      payoutAddress,
       status: 'pending',
       claimedAt: new Date().toISOString()
     };
@@ -841,7 +859,7 @@ class MissionManager extends EventEmitter {
     const hasAuthorities = !!(m.authorities && m.authorities.keys && m.authorities.keys.length);
     if (hasAuthorities && data.decision === 'approve') {
       if (!this.verifyAcceptance(m, claim, data.signatures)) {
-        const e = new Error(`acceptance requires ${m.authorities.threshold}-of-${m.authorities.keys.length} authority signature(s) over the acceptance message`);
+        const e = new Error(`Only this mission's authorities can approve it (${m.authorities.threshold} of ${m.authorities.keys.length} authority signature(s) needed).`);
         e.code = 'FORBIDDEN';
         throw e;
       }

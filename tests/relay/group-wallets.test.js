@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const path = require('path');
 const Federation = require('@fabric/core/types/federation');
-const { pubkeyXOnly } = require('@fabric/core/functions/pubkey');
+const { pubkeyXOnly } = require('@fabric/core/types/key');
 const { fixtureIdentity, fixtureKey, fixtureCosignerKey } = require('./fixtures/identities');
 const Group = require('../../types/Group');
 const GroupWallets = require('../../services/GroupWallets');
@@ -259,6 +259,75 @@ describe('group wallets (named federation)', () => {
     const signed = await net.nodes.bob.approve(g, requested.id, bob.pubkey);
     assert.equal(signed.status, 'broadcast');
     assert.equal(signed.federationId, old.id);
+  });
+
+  it('checks a one-key signer change against the federation successor', () => {
+    const wallets = new GroupWallets({ store: memoryStore() });
+    let g = wingGroup({ validators: [alice.pubkey, bob.pubkey, carol.pubkey], threshold: 2 });
+    const wide = wallets.wallet(g, alice.pubkey);
+    g = wingGroup({ validators: [alice.pubkey, bob.pubkey], threshold: 2 });
+    const shrunk = wallets.wallet(g, alice.pubkey);
+    assert.notEqual(shrunk.federationId, wide.federationId);
+    assert.equal(shrunk.previous[0].federationId, wide.federationId);
+    assert.equal(shrunk.previous[0].spendableWithoutRemoved, true);
+
+    const tight = new GroupWallets({ store: memoryStore() });
+    let n = wingGroup({ validators: [alice.pubkey, bob.pubkey], threshold: 2 });
+    const pair = tight.wallet(n, alice.pubkey);
+    n = wingGroup({ validators: [alice.pubkey], threshold: 1 });
+    const alone = tight.wallet(n, alice.pubkey);
+    assert.notEqual(alone.federationId, pair.federationId);
+    assert.equal(alone.previous[0].spendableWithoutRemoved, false);
+  });
+
+  it('announces a one-key signer change as a FederationMembership the others confirm', async () => {
+    const chain = fakeChain();
+    let g = wingGroup();
+    const net = mesh(['alice', 'bob'], () => [g.toJSON()], chain);
+    const old = net.nodes.alice.federation(g);
+    net.nodes.bob.federation(g);
+    assert.equal(net.queue.length, 0, 'no announcement for a first federation');
+
+    g = wingGroup({ validators: [alice.pubkey, bob.pubkey, carol.pubkey] });
+    const next = net.nodes.alice.federation(g);
+    assert.equal(next.supersedes, old.id);
+    const sent = net.queue.map((q) => q.body).filter((b) => b.type === Federation.MESSAGE_TYPES.membership);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].federationId, next.id);
+    assert.equal(sent[0].superseded, old.id);
+    assert.equal(sent[0].add, cos('carol'));
+    assert.deepEqual(next.announcedBy, [pubkeyXOnly(cos('alice'))]);
+
+    await net.pump();
+    const atBob = net.nodes.bob.wallet(g, bob.pubkey);
+    assert.equal(atBob.federationId, next.id);
+    assert.equal(atBob.supersedes, old.id);
+    assert.ok(atBob.announcedBy.includes(pubkeyXOnly(cos('alice'))), 'bob records who announced it');
+    assert.deepEqual(atBob.pendingMemberships, []);
+  });
+
+  it('holds a membership the group state does not show, and refuses non-signers', async () => {
+    const chain = fakeChain();
+    const g = wingGroup();
+    const net = mesh(['alice', 'bob'], () => [g.toJSON()], chain);
+    const old = net.nodes.bob.federation(g);
+    const body = Federation.membershipMessage({ descriptor: old.descriptor, add: cos('carol') });
+
+    await assert.rejects(net.nodes.bob.receive(body, cos('carol')), /not a member/);
+
+    assert.equal(await net.nodes.bob.receive(body, cos('alice')), true);
+    const w = net.nodes.bob.wallet(g, bob.pubkey);
+    assert.equal(w.federationId, old.id, 'the vault does not move on one signer\'s word');
+    assert.equal(w.pendingMemberships.length, 1);
+    assert.equal(w.pendingMemberships[0].id, body.federationId);
+    assert.deepEqual(w.pendingMemberships[0].announcedBy, [pubkeyXOnly(cos('alice'))]);
+    await assert.rejects(
+      net.nodes.bob.request(g, bob.pubkey, { federationId: body.federationId, destinationAddress: DEST, amountSats: 1000, feeSats: 500 }),
+      (e) => e.code === 'NOT_FOUND'
+    );
+
+    const tampered = Object.assign({}, body, { threshold: 1 });
+    await assert.rejects(net.nodes.bob.receive(tampered, cos('alice')), /successor/);
   });
 
   it('refuses mainnet unless allowed', async () => {

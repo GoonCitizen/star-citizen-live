@@ -227,7 +227,7 @@ describe('MarketManager payment channels (Phase 4)', () => {
 
     // A broadcasts the revoked state: B detects the breach and gossips a FraudProof
     // carrying an SPV inclusion artifact when the host supplies header + txids.
-    const { merkleRootFromTxids, headerMeetsTarget, parseHeader } = require('@fabric/core/functions/bitcoinTxInclusion');
+    const { merkleRootFromTxids, headerMeetsTarget, parseHeader } = require('@fabric/core/types/block');
     const staleTxid = bitcoin.Transaction.fromHex(staleA.txHex).getId();
     const txids = [crypto.randomBytes(32).toString('hex'), staleTxid];
     const header = Buffer.alloc(80);

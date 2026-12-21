@@ -287,7 +287,7 @@ class DocumentExchange extends React.Component {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ documentId: record.documentId, merkleRootHex: record.merkleRootHex, blobTotal: record.blobTotal })
       }).then((r) => r.json().then((j) => ({ ok: r.ok, status: r.status, j })));
-      if (res.status === 503) throw new Error('Budget agent is disabled (settings.market.agent.enable, regtest/signet only).');
+      if (res.status === 503) throw new Error('Buying through the budget agent is off on this Fabric node. It is only available on test networks (regtest or signet).');
       if (!res.ok) throw new Error((res.j && res.j.error) || 'Budget agent refused the want');
       this.setState({ agentBusy: false, notice: `Budget agent will acquire ${record.blobTotal} blob(s) when a plan fits its cap.` });
     } catch (e) {

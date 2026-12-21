@@ -9,7 +9,7 @@
  * node's Files tab painted onto someone else's handle.
  */
 
-const { compactDocumentRow } = require('@fabric/core/functions/documentList');
+const { compactDocumentRow } = require('@fabric/core/types/document');
 
 const COLLECTION = 'datasync';
 const PACK = 'profile.files';

@@ -144,9 +144,9 @@ test('full flow: settings → announce → ingest offer → roster dial pin', as
 
     // Locked announce before identity would fail; bob is unlocked.
     const announceLocked = await request(port, 'POST', '/peers/announce');
-    // No advertise host yet.
+    // No advertise host yet, and an empty roster leaves no rendezvous.
     assert.strictEqual(announceLocked.status, 400);
-    assert.match(announceLocked.body.error || '', /fabricAdvertiseHost/i);
+    assert.match(announceLocked.body.error || '', /rendezvous/i);
 
     await request(port, 'PUT', '/settings/fabricAdvertiseHost', { value: 'bob.example' });
     await request(port, 'PUT', '/settings/broadcastPeering', { value: true });
@@ -341,5 +341,76 @@ test('full flow over live Fabric: announce offer lands on peer roster', async ()
     await nodeB.stop();
     fs.rmSync(dirA, { recursive: true, force: true });
     fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('without an advertise host the offer names only rendezvous nodes', () => {
+  const id = createIdentity();
+  const net = new FabricNetwork({ advertiseHost: null, broadcastPeering: true, maxPeers: 32 });
+  net.setIdentity(id);
+  stubReadyPeer(net, id);
+  let captured = null;
+  net._signAndRelay = (type, body) => { captured = body; return { type, body }; };
+  assert.deepStrictEqual(net.rendezvousNodes(), ['relay.goon.vc:7777', 'hub.goon.vc:7777', 'hub.fabric.pub:7777']);
+  assert.ok(net.maybePublishPeeringOffer({ force: true }));
+  const obj = captured.object;
+  assert.ok(!('host' in obj) && !('port' in obj) && !obj.peering, 'no direct address');
+  assert.deepStrictEqual(obj.rendezvous.hubs, ['relay.goon.vc:7777', 'hub.goon.vc:7777', 'hub.fabric.pub:7777']);
+
+  net.setRendezvous(['10.0.0.9:7777', '127.0.0.1:7777']);
+  assert.deepStrictEqual(net.rendezvousNodes(), ['10.0.0.9:7777'], 'loopback is never named');
+  net.setRendezvous([]);
+  assert.strictEqual(net.maybePublishPeeringOffer({ force: true }), null, 'nothing to announce through');
+});
+
+test('a rendezvous-only offer dials a named rendezvous unless one is shared already', () => {
+  const me = createIdentity();
+  const them = createIdentity();
+  const offer = { pubkey: String(them.pubkey).toLowerCase(), transport: 'fabric', rendezvous: { hubs: ['relay.goon.vc:7777', 'hub.goon.vc:7777', 'hub.fabric.pub:7777'] } };
+
+  const lonely = new FabricNetwork({ maxPeers: 32 });
+  lonely.setIdentity(me);
+  const enqueued = stubReadyPeer(lonely, me, { host: '10.1.1.1:7777' });
+  const seen = [];
+  lonely.on('peeringCandidate', (ev) => seen.push(ev));
+  lonely._ingestPeeringEvent({ message: { object: offer } }, 'offer');
+  assert.deepStrictEqual(enqueued, ['relay.goon.vc:7777', 'hub.goon.vc:7777']);
+  assert.strictEqual(seen[0].via, 'rendezvous');
+
+  const linked = new FabricNetwork({ maxPeers: 32 });
+  linked.setIdentity(me);
+  const none = stubReadyPeer(linked, me, { host: 'hub.goon.vc:7777' });
+  linked._ingestPeeringEvent({ message: { object: offer } }, 'offer');
+  assert.deepStrictEqual(none, [], 'already shares hub.goon.vc with the announcer');
+});
+
+test('roster peers carry a rendezvous flag: on for the hubs, toggled per peer', async () => {
+  const dir = tmpDir('sc-rendezvous-');
+  const svc = new LiveRelay({ port: 0, settingsDir: dir, fabric: { enable: false } });
+  await svc.start();
+  try {
+    const port = svc.server.address().port;
+    let list = await request(port, 'GET', '/peers');
+    const hub = list.body.data.find((p) => p.address === 'relay.goon.vc:7777');
+    assert.ok(hub && hub.rendezvous === true, JSON.stringify(list.body.data));
+
+    const added = await request(port, 'POST', '/peers', { address: '10.0.0.7:7777', label: 'lan' });
+    assert.strictEqual(added.status, 200, JSON.stringify(added.body));
+    assert.strictEqual(added.body.data.rendezvous, false);
+    const toggled = await request(port, 'POST', `/peers/${added.body.data.id}`, { rendezvous: true });
+    assert.strictEqual(toggled.body.data.rendezvous, true);
+
+    const settings = await request(port, 'GET', '/settings');
+    assert.deepStrictEqual(settings.body.runtime.rendezvous,
+      ['relay.goon.vc:7777', 'hub.goon.vc:7777', 'hub.fabric.pub:7777', '10.0.0.7:7777']);
+    const saved = settingsStore.loadSettings(svc.registerStore).peers.find((p) => p.address === '10.0.0.7:7777');
+    assert.strictEqual(saved.rendezvous, true, 'persisted');
+
+    await request(port, 'POST', `/peers/${hub.id}`, { rendezvous: false });
+    const after = await request(port, 'GET', '/settings');
+    assert.ok(!after.body.runtime.rendezvous.includes('relay.goon.vc:7777'));
+  } finally {
+    await svc.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -25,7 +25,7 @@ const {
   ampObjectBudget,
   compactDocumentRow,
   contractMessageEnvelopeReserve
-} = require('@fabric/core/functions/documentList');
+} = require('@fabric/core/types/document');
 
 const SHARE_TYPE = 'DeviceDataShare';
 const PACK_PROFILE = 'account.profile';

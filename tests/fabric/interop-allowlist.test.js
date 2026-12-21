@@ -27,7 +27,7 @@ describe('Fabric interop: Hub allowlist across sign-in and signer invitations', 
   it('native relay sign-in refuses a challenge for another origin', async () => {
     const hub = 'https://relay.goon.vc';
     assert.equal(gcAllowlist.assertAllowedFabricHub(hub).ok, true);
-    const passport = require('@fabric/core/functions/passport');
+    const passport = require('@fabric/core/types/passport');
     const forged = passport.createChallenge({ origin: 'https://evil.example', network: 'regtest' });
     let posted = 0;
     const fetchImpl = async (url) => {

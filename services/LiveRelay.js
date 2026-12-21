@@ -58,6 +58,9 @@ const eventChain = require('../functions/eventChain');
 const peerProfile = require('../functions/peerProfile');
 const hubBitcoinProxy = require('../functions/hubBitcoinProxy');
 const discordConfig = require('../functions/discordConfig');
+const nodeSetup = require('../functions/nodeSetup');
+const nodeSetupChecks = require('../functions/nodeSetupChecks');
+const { applySetupPlan, skipSetup } = require('../functions/nodeSetupApply');
 const discordContract = require('../functions/discordContract');
 const discordGuildCatalog = require('../functions/discordGuildCatalog');
 const discordBotAuthorize = require('../functions/discordBotAuthorize');
@@ -127,7 +130,9 @@ const locationCatalog = require('../functions/locationCatalog');
 const locationReports = require('../functions/locationReports');
 const starmapLayout = require('../functions/starmapLayout');
 const groupPresence = require('../functions/groupPresence');
+const overlayMapContacts = require('../functions/overlayMapContacts');
 const registerInbox = require('../functions/registerInbox');
+const goonStringsInstall = require('../functions/goonStringsInstall');
 
 // Lines worth surfacing in the monitor - combat/death hints AND mission/objective
 // activity. Includes wording the parser may not recognize yet, so we can keep
@@ -155,7 +160,9 @@ function identityLib () {
 // dedicated wire types (P2P_CHAT_MESSAGE / MissionBroadcast).
 const INGEST_COLLECTIONS = [
   'activities', 'players', 'vehicles', 'kills', 'deaths', 'incaps',
-  'missionlog', 'quantum', 'crimestat', 'chatmessages', 'missionbroadcasts'
+  'missionlog', 'quantum', 'crimestat', 'chatmessages', 'missionbroadcasts',
+  // SC 5.0 game telemetry events (functions/telemetryShare.js; D-023 amended)
+  'telemetry'
 ];
 
 // Org Fabric seed peers (host:port). Removable in Peers; empty saved list is kept.
@@ -169,6 +176,7 @@ const DEFAULT_PEERS = [
 const ORIGINAL_SEEDS = ['hub.fabric.pub:7777', 'relay.goon.vc:7777'];
 
 const FabricNetwork = require('./FabricNetwork');
+const telemetryShare = require('../functions/telemetryShare');
 
 class StarCitizenService extends EventEmitter {
   constructor (settings = {}) {
@@ -280,7 +288,7 @@ class StarCitizenService extends EventEmitter {
       this.settings.ingest.httpEnable = true;
     }
 
-    this.state = { status: 'STOPPED', activities: {}, players: {}, logins: {}, vehicles: {}, kills: {}, incaps: {}, deaths: {}, missionlog: {}, notifications: {}, missionbroadcasts: {}, logs: {}, startedAt: null };
+    this.state = { status: 'STOPPED', activities: {}, players: {}, logins: {}, vehicles: {}, kills: {}, incaps: {}, deaths: {}, missionlog: {}, quantum: {}, crimestat: {}, telemetry: {}, notifications: {}, missionbroadcasts: {}, logs: {}, startedAt: null };
     this.state.missionGroups = {};  // missions grouped by MissionId (built from the log)
     this.state.objectives = {};     // objective details keyed by ObjectiveId
     this.state.combatlog = {};      // combat progress inferred from mission objectives
@@ -385,6 +393,8 @@ class StarCitizenService extends EventEmitter {
      * @type {?function(string): Object}
      */
     this._localSigner = null;
+    this._localAcceptanceSigner = null;
+    this._localPayoutSigner = null;
     this._uplinkQueue = [];     // events awaiting signed push to the uplink
     this._uplinkTimer = null;
     this._uplinkWired = false;
@@ -521,6 +531,31 @@ class StarCitizenService extends EventEmitter {
       dir: this.settings.settingsDir ? path.join(this.settings.settingsDir, 'snapshots') : null
     });
 
+    // Star Citizen 5.0 game telemetry (local gRPC service). Opt-in through the
+    // setup walkthrough. Derived events join the general event store and,
+    // when the player shares logs (globally or per peer), the SCEventBatch
+    // uplink like any Game.log event (D-023 amended). The live summary,
+    // passphrase, and journal files stay on this computer.
+    this.telemetryManager = null;
+    if (this.settings.mode !== 'server' && !this._isAndroidMode()) {
+      const TelemetryManager = require('../services/TelemetryManager');
+      this.telemetryManager = new TelemetryManager({
+        settingsDir: this.settings.settingsDir || null,
+        loadSettings: () => (this.registerStore ? settingsStore.loadSettings(this.registerStore).telemetry : null) || {},
+        saveSettings: (value) => {
+          if (this.registerStore && this.registerStore.persistent) settingsStore.putSetting(this.registerStore, 'telemetry', value);
+        },
+        findChannels: () => goonStringsInstall.findChannels(this._goonStringsOptions())
+      });
+      this.telemetryManager.on('debug', (m) => this.emit('debug', m));
+      this.telemetryManager.on('status', (st) => {
+        if (st.state === 'streaming' || st.state === 'unauthenticated') console.log(`[STAR-CITIZEN] game telemetry: ${st.state}`);
+      });
+      this.telemetryManager.on('event', (ev) => {
+        try { this._recordTelemetryEvent(ev); } catch (e) { this.emit('error', e); }
+      });
+    }
+
     // Passport v2 sign-in (`/sessions*`), built for the listening port on first use.
     this._passport = null;
 
@@ -559,6 +594,12 @@ class StarCitizenService extends EventEmitter {
         });
         this.payoutManager.on('payout:paid', (ev) => {
           const escrow = ev && ev.escrow;
+          const paidMission = escrow && (escrow.missionId || null);
+          this._resolveInboxWhere(
+            (r) => r.kind === 'WalletPayout' && r.status === 'pending' && r.refs &&
+              (r.refs.claimId === (escrow && escrow.claimId) || (paidMission && r.refs.missionId === paidMission)),
+            { status: 'accepted', actionable: false, resolvedAt: new Date().toISOString() }
+          );
           const row = registerInbox.entryFromWalletEvent({
             kind: 'WalletPayout',
             status: 'accepted',
@@ -3186,6 +3227,11 @@ class StarCitizenService extends EventEmitter {
       enabled: p.enabled !== false,
       // Opt-in: authorize SCEventBatch / GameStateSnapshot to this peer.
       shareLogs: p.shareLogs === true,
+      // Rendezvous: name this peer in our peering offers as a node others can
+      // reach us through (on by default for the network hubs).
+      rendezvous: p.rendezvous !== undefined
+        ? p.rendezvous === true
+        : FabricNetwork.DEFAULT_RENDEZVOUS.includes(address),
       discovered: p.discovered === true,
       expectedPubkey: p.expectedPubkey
         ? String(p.expectedPubkey).trim().toLowerCase()
@@ -3193,6 +3239,26 @@ class StarCitizenService extends EventEmitter {
       lastSeen: p.lastSeen || null,
       lastError: p.lastError || null
     };
+  }
+
+  /**
+   * Rendezvous nodes for our peering offers: enabled roster peers marked
+   * `rendezvous`, the default hubs first (relay.goon.vc, hub.goon.vc,
+   * hub.fabric.pub). Empty in Offline Mode.
+   * @returns {Array<string>}
+   */
+  _rendezvousAddresses () {
+    if (this._offlineMode) return [];
+    const marked = (Array.isArray(this.peers) ? this.peers : [])
+      .filter((p) => p && p.enabled !== false && p.rendezvous === true && p.address)
+      .map((p) => p.address);
+    const order = FabricNetwork.DEFAULT_RENDEZVOUS;
+    marked.sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      return (ia < 0 ? order.length : ia) - (ib < 0 ? order.length : ib);
+    });
+    return FabricNetwork.sanitizeRendezvousList(marked);
   }
 
   /** Enabled Fabric peer addresses (`host:port`) — excludes self-loop dials. */
@@ -3273,6 +3339,13 @@ class StarCitizenService extends EventEmitter {
     }
     this._startFabricFlush();
     const events = historyLogShare.eventsFromLocalHistory(this.history);
+    // Game telemetry recorded before sharing was on (journal, else this run's).
+    if (this.telemetryManager) {
+      const tm = this.telemetryManager;
+      let recorded = [];
+      try { recorded = tm.settings && tm.settings.journal ? tm.journal({ limit: 1000 }) : tm.recent.slice(); } catch (_) { recorded = tm.recent.slice(); }
+      events.push(...telemetryShare.telemetryUplinkRows(recorded, { player: this._sessionHandle || null, max: 1000 }));
+    }
     this._uplinkQueue = this._uplinkQueue || [];
     for (const ev of events) {
       this._uplinkQueue.push(ev);
@@ -3419,6 +3492,7 @@ class StarCitizenService extends EventEmitter {
       });
       return Object.assign({}, p, {
         shareLogs: p.shareLogs === true,
+        rendezvous: p.rendezvous === true,
         connected,
         transport: 'fabric-tcp',
         primary: isPrimary,
@@ -4016,7 +4090,7 @@ class StarCitizenService extends EventEmitter {
    */
   _replayDelegationShares () {
     if (!this.registerStore || !this.fabricNetwork || !this.fabricNetwork.ready) return;
-    const { encodeFabricUri } = require('@fabric/core/functions/fabricUri');
+    const { encodeFabricUri } = require('@fabric/core/types/message');
     let rows = [];
     try { rows = this.registerStore.all('delegationshares') || []; } catch (_) { rows = []; }
     for (const row of rows) {
@@ -5084,6 +5158,26 @@ class StarCitizenService extends EventEmitter {
       : null;
   }
 
+  /**
+   * Peer offers from the shared `documentoffers` State, as Hub's
+   * `ListDocumentOffersResult` (`GET /offers`, `GET /documents/:id/offers`).
+   * @param {string} [documentId]
+   * @param {Object} [opts] `{ public }` drops private market fields
+   * @returns {Object}
+   */
+  _listDocumentOffers (documentId, opts = {}) {
+    const id = documentOffers.normalizeDocumentId(documentId || '');
+    let offers = id
+      ? documentOffers.offersForDocument({
+        store: this.registerStore,
+        documentId: id,
+        aliases: this._documentOfferAliases()
+      })
+      : documentOffers.sortOffersByPrice(documentOffers.list(this.registerStore));
+    if (opts.public) offers = offers.map(documentOffers.omitPrivateMarketFields);
+    return { type: 'ListDocumentOffersResult', documentId: id || null, offers };
+  }
+
   _documentOfferAliases () {
     return this._peerAliasByPubkey || {};
   }
@@ -5653,6 +5747,39 @@ class StarCitizenService extends EventEmitter {
     });
   }
 
+  /**
+   * GoonStrings (readability pack for global.ini) options for this relay:
+   * detected installs plus the folder of the Game.log being tailed.
+   * @private
+   */
+  _goonStringsOptions () {
+    return {
+      logfile: this.settings.logfile || null,
+      storeRoot: this.settings.settingsDir || path.join(process.cwd(), 'stores', 'gooncitizen'),
+      appVersion: (() => { try { return require('../package.json').version; } catch (_) { return null; } })()
+    };
+  }
+
+  /**
+   * Startup check: say when an installed GoonStrings no longer matches the game.
+   * @private
+   */
+  async _checkGoonStrings () {
+    try {
+      const out = await goonStringsInstall.status(this._goonStringsOptions());
+      this.state.goonStrings = { checkedAt: new Date().toISOString(), channels: out.channels.map((c) => ({ channel: c.channel, state: c.state })) };
+      for (const c of out.channels) {
+        if (c.state === 'outdated' || c.state === 'needs-config' || c.state === 'modified') {
+          console.warn(`[STAR-CITIZEN] GoonStrings ${c.state} in ${c.channel} (${c.dir}) — update from Settings → Game & overlay or \`npm run goonstrings -- install\``);
+        }
+      }
+      return out;
+    } catch (e) {
+      this.emit('debug', `[GOONSTRINGS] check failed: ${e.message}`);
+      return null;
+    }
+  }
+
   _corpusStatus () {
     const now = Date.now();
     if (this._corpusCache && (now - this._corpusCache.at) < CORPUS_CACHE_MS) {
@@ -5915,6 +6042,7 @@ class StarCitizenService extends EventEmitter {
       kills: this._mapCount(this.state.kills),
       incaps: this._mapCount(this.state.incaps),
       deaths: this._mapCount(this.state.deaths),
+      telemetry: this._mapCount(this.state.telemetry),
       missionlog: this._mapCount(this.state.missionlog),
       missions: this._mapCount(this.state.missionGroups),
       notifications: this._mapCount(this.state.notifications),
@@ -6002,6 +6130,11 @@ class StarCitizenService extends EventEmitter {
         await this._handle(req, res);
         return true;
       }
+      // Hub-compatible peer document offers: GET /offers, GET /documents/:id/offers.
+      if (pathname === '/offers' || /^\/documents\/[^/]+\/offers$/.test(pathname)) {
+        await this._handle(req, res);
+        return true;
+      }
       if (pathname !== base && !pathname.startsWith(`${base}/`)) return false;
       await this._handle(req, res);
       return true;
@@ -6057,6 +6190,39 @@ class StarCitizenService extends EventEmitter {
   }
 
   /**
+   * Acting pubkey for a group route when the request carries no session.
+   * Remote-auth requests keep the publishing identity (they must sign in to
+   * write). Local loopback requests act as whichever local key belongs to
+   * `group`: the identity unlocked in the UI first, then the publishing
+   * identity (`FABRIC_XPRV`), which may differ when `.env` sets one.
+   * @param {http.IncomingMessage} req
+   * @param {object} [group]
+   * @returns {string|null}
+   */
+  _localActorPubkey (req, group) {
+    const publishing = (this._identity && this._identity.pubkey) || null;
+    if (this._enforceRemoteAuth(req)) return publishing;
+    const keys = [this._unlockedPubkey, publishing].filter(Boolean);
+    if (group) {
+      const hit = keys.find((k) => (typeof group.includes === 'function'
+        ? group.includes(k)
+        : (group.members || []).includes(k)));
+      if (hit) return hit;
+    }
+    return keys[0] || null;
+  }
+
+  /**
+   * Group behind a group chat channel, or null for global / DM channels.
+   * @param {string} channel
+   * @returns {object|null}
+   */
+  _chatChannelGroup (channel) {
+    const groupId = require('./ChatManager').groupIdOf(channel);
+    return groupId && this.groupManager ? this.groupManager.getGroup(groupId) : null;
+  }
+
+  /**
    * True when this HTTP peer must present a Schnorr/Bearer session for writes
    * (`SC_MODE=server`, or `httpSharedMode` from a non-loopback address).
    * @param {http.IncomingMessage} req
@@ -6094,7 +6260,8 @@ class StarCitizenService extends EventEmitter {
    */
   _actor (req, bodyValue) {
     if (this._enforceRemoteAuth(req)) return this._authPubkey(req);
-    return this._authPubkey(req) || bodyValue || (this._identity && this._identity.pubkey) || null;
+    // Local: the identity the UI shows (unlocked) before the publishing key.
+    return this._authPubkey(req) || bodyValue || this._localActorPubkey(req) || null;
   }
 
   /**
@@ -6103,6 +6270,25 @@ class StarCitizenService extends EventEmitter {
    * timestamps), so re-delivery of the same batch is a no-op.
    * @returns {{ id: String, created: Boolean }}
    */
+  /**
+   * A derived game telemetry event (TelemetryManager `event`) into the general
+   * event store, then `telemetry:event`, which the uplink queues when the
+   * player shares logs. Bounded like the other session buckets.
+   * @param {Object} ev
+   * @returns {Object|null} the stored row
+   */
+  _recordTelemetryEvent (ev) {
+    const data = telemetryShare.shareableTelemetryEvent(ev, { player: this._sessionHandle || null });
+    if (!data) return null;
+    const { canonicalStringify } = identityLib();
+    const id = idFor(canonicalStringify({ source: 'local', collection: 'telemetry', data }));
+    if (!this.state.telemetry) this.state.telemetry = {};
+    if (this.state.telemetry[id]) return this.state.telemetry[id];
+    const row = this._rememberSession('telemetry', id, Object.assign({ id, source: 'local' }, data), SESSION_EVENT_CAP);
+    this.emit('telemetry:event', row);
+    return row;
+  }
+
   _ingestEvent (source, collection, data) {
     if (!INGEST_COLLECTIONS.includes(collection)) {
       throw Object.assign(new Error(`Unknown collection: ${collection}`), { code: 'BAD_COLLECTION' });
@@ -6120,12 +6306,21 @@ class StarCitizenService extends EventEmitter {
     if (collection === 'missionbroadcasts') {
       return this._ingestMissionBroadcast(source, data);
     }
+    if (collection === 'telemetry') {
+      // Only the shared fields, whatever a peer sends (functions/telemetryShare.js).
+      data = telemetryShare.shareableTelemetryEvent(data);
+      if (!data) throw Object.assign(new Error('not a telemetry event'), { code: 'BAD_EVENT' });
+    }
     const { canonicalStringify } = identityLib();
     const id = idFor(canonicalStringify({ source, collection, data }));
+    if (!this.state[collection] || typeof this.state[collection] !== 'object') {
+      this.state[collection] = {};
+    }
     const existed = !!this.state[collection][id];
     if (!existed) {
       this.state[collection][id] = Object.assign({ id, source }, data);
       if (collection === 'kills') this.emit('kill', this.state[collection][id]);
+      if (collection === 'telemetry') this.emit('telemetry:ingest', this.state[collection][id]);
       if (this._foldIngestedGameplay(source, collection, data)) {
         this.emit('history:updated', { via: 'ingest', collection });
       }
@@ -6255,6 +6450,71 @@ class StarCitizenService extends EventEmitter {
       this._ingestMissionCreated(source, { mission: data.mission });
     }
     return this.missionManager.ingestClaim(claim);
+  }
+
+  /**
+   * Receive a peer's request to join a mission (Fabric `MissionApplication`).
+   * Signer must be the applicant. Upserts the mission snapshot when missing.
+   */
+  _ingestMissionApplication (source, data = {}) {
+    if (!this.missionManager) {
+      throw Object.assign(new Error('Mission system not available'), { code: 'BAD_COLLECTION' });
+    }
+    const { pubkeysMatch } = identityLib();
+    const app = data.application || data;
+    if (!app || !app.id || !app.missionId) {
+      throw Object.assign(new Error('missionapplication requires application.id and missionId'), { code: 'BAD_EVENT' });
+    }
+    if (!pubkeysMatch(source, app.applicantId)) {
+      return { id: app.id, created: false, skipped: 'signer-mismatch' };
+    }
+    if (!this.missionManager.getMission(app.missionId) && data.mission && data.mission.id) {
+      this._ingestMissionCreated(source, { mission: data.mission });
+    }
+    return this.missionManager.ingestApplication(app);
+  }
+
+  /**
+   * Receive the accept / reject of a mission application
+   * (Fabric `MissionApplicationDecision`). Signer must be the deciding
+   * officer, and that officer the mission's creator or one of its authorities
+   * (or a configured officer).
+   */
+  _ingestMissionApplicationDecision (source, data = {}) {
+    if (!this.missionManager) {
+      throw Object.assign(new Error('Mission system not available'), { code: 'BAD_COLLECTION' });
+    }
+    const { pubkeysMatch } = identityLib();
+    const decision = data.decision && typeof data.decision === 'object' ? data.decision : data;
+    if (!decision || !decision.applicationId || !decision.decision) {
+      throw Object.assign(new Error('missionapplicationdecision requires applicationId and decision'), { code: 'BAD_EVENT' });
+    }
+    if (!pubkeysMatch(source, decision.officerId)) return { created: false, skipped: 'signer-mismatch' };
+    const mm = this.missionManager;
+    if (data.mission && data.mission.id && !mm.getMission(data.mission.id)) {
+      this._ingestMissionCreated(source, { mission: data.mission });
+    }
+    // The applicant's own node holds the application; another replica may
+    // learn it here first. Only the applicant's row (by id) is ever decided.
+    if (data.application && data.application.id && !mm.store.get('applications', data.application.id)) {
+      mm.ingestApplication(data.application);
+    }
+    const app = mm.store.get('applications', decision.applicationId);
+    const mission = app ? mm.getMission(app.missionId) : null;
+    if (!mission) return { created: false, skipped: 'mission-unknown' };
+    const officer = String(decision.officerId || '');
+    const keys = (mission.authorities && Array.isArray(mission.authorities.keys)) ? mission.authorities.keys : [];
+    const allowed = (mission.createdBy && pubkeysMatch(mission.createdBy, officer)) ||
+      keys.some((k) => pubkeysMatch(k, officer)) ||
+      (mm.officers && mm.officers.size > 0 && mm.isOfficer(officer));
+    if (!allowed) return { created: false, skipped: 'not-authority' };
+    return mm.ingestApplicationDecision({
+      applicationId: decision.applicationId,
+      officerId: officer,
+      decision: decision.decision,
+      reason: decision.reason || null,
+      decidedAt: decision.decidedAt || null
+    });
   }
 
   /**
@@ -6492,6 +6752,302 @@ class StarCitizenService extends EventEmitter {
    * @param {function} send
    * @returns {boolean}
    */
+  /** Whether this process may run node operator setup (not a hosted relay). */
+  _nodeSetupAvailable () {
+    return this.settings.mode !== 'server';
+  }
+
+  /** What the app does on its own right now (defaults setup must not pin). */
+  _nodeSetupRuntime () {
+    let openAtLogin;
+    try {
+      if (process.versions.electron) {
+        const { app } = require('electron');
+        if (app && typeof app.getLoginItemSettings === 'function') openAtLogin = !!app.getLoginItemSettings().openAtLogin;
+      }
+    } catch (_) { /* not in Electron */ }
+    return { fabricPort: Number(this.settings.fabric && this.settings.fabric.port) || 7777, openAtLogin };
+  }
+
+  /**
+   * Node operator setup checks (Hub's `/services/setup/checks` rows).
+   * @param {Object} [opts] `{ probeNetwork }`
+   * @returns {Promise<Array<Object>>}
+   */
+  async _collectSetupChecks (opts = {}) {
+    const saved = settingsStore.loadSettings(this.registerStore);
+    const enabled = Array.isArray(this.peers) ? this.peers.filter((p) => p && p.enabled !== false).map((p) => p.address) : [];
+    const seeds = enabled.filter((a) => nodeSetup.DEFAULT_SEEDS.includes(a));
+    const fabricStatus = this.fabricNetwork && typeof this.fabricNetwork.status === 'function' ? this.fabricNetwork.status() : null;
+    return nodeSetupChecks.collectNodeSetupChecks({
+      mode: this.settings.mode,
+      storeDir: this.registerStore && this.registerStore.path,
+      storePersistent: !!(this.registerStore && this.registerStore.persistent),
+      identityPubkey: this._identity ? this._identity.pubkey : null,
+      logfile: this.settings.logfile,
+      channel: this.channel,
+      fabricPort: this._nodeSetupRuntime().fabricPort,
+      fabricListening: !!(fabricStatus && fabricStatus.listening),
+      offlineMode: this._offlineMode === true,
+      seeds,
+      discordToken: !!(this.settings.discord && this.settings.discord.token),
+      telemetryAddress: this.telemetryManager ? ((saved.telemetry && saved.telemetry.address) || '127.0.0.1:2942') : null
+    }, { probeNetwork: opts.probeNetwork !== false });
+  }
+
+  /** GET /services/star-citizen/setup body. */
+  _nodeSetupView () {
+    const saved = settingsStore.loadSettings(this.registerStore);
+    const runtime = this._nodeSetupRuntime();
+    return {
+      type: 'NodeSetup',
+      status: nodeSetup.setupStatus(saved),
+      mode: this.settings.mode,
+      editable: !!(this.registerStore && this.registerStore.persistent),
+      steps: nodeSetup.stepsFor(this.settings.mode),
+      presets: Object.entries(nodeSetup.PRESETS).map(([id, p]) => ({ id, label: p.label, description: p.description })),
+      // So the preset cards change the screen exactly as the plan will.
+      presetAnswers: Object.fromEntries(Object.entries(nodeSetup.PRESETS).map(([id, p]) => [id, p.answers])),
+      runtimeDefaults: nodeSetup.RUNTIME_DEFAULTS,
+      fields: nodeSetup.fieldsFor(this.settings.mode).map(([name, kind, label, step]) => ({ name, kind, label, step })),
+      answers: nodeSetup.defaultAnswers({ settings: saved, mode: this.settings.mode, runtime }),
+      secrets: { discordToken: !!(this.settings.discord && this.settings.discord.token) },
+      runtime: { logfile: this.settings.logfile || null, channel: this.channel || null, openAtLogin: runtime.openAtLogin === undefined ? null : runtime.openAtLogin }
+    };
+  }
+
+  /**
+   * Sanitize answers and build the plan against what is saved now.
+   * @param {Object} raw answers
+   * @returns {{ answers: Object, errors: Array, plan: Object, lines: string[] }}
+   */
+  _nodeSetupPlan (raw) {
+    const saved = settingsStore.loadSettings(this.registerStore);
+    const runtime = this._nodeSetupRuntime();
+    const defaults = nodeSetup.defaultAnswers({ settings: saved, mode: this.settings.mode, runtime });
+    const { answers, errors } = nodeSetup.sanitizeAnswers(raw || {}, { defaults, mode: this.settings.mode, settings: saved });
+    const plan = nodeSetup.buildSetupPlan(answers, {
+      settings: saved,
+      mode: this.settings.mode,
+      runtime,
+      secrets: { discordToken: !!(this.settings.discord && this.settings.discord.token) }
+    });
+    return { answers, errors, plan, lines: nodeSetup.describePlan(plan) };
+  }
+
+  /**
+   * Apply node setup and make every change take effect now where it can.
+   * @param {Object} raw answers
+   * @param {Function} [afterResponse]
+   * @returns {Promise<Object>}
+   */
+  async _applyNodeSetup (raw, afterResponse) {
+    const { answers, errors, plan, lines } = this._nodeSetupPlan(raw);
+    if (errors.length) {
+      const err = new Error(errors.map((e) => `${e.field}: ${e.error}`).join('; '));
+      err.errors = errors;
+      err.statusCode = 400;
+      throw err;
+    }
+    const batch = {};
+    let requiresRestart = false;
+    const result = applySetupPlan({
+      store: this.registerStore,
+      settingsDir: this.settings.settingsDir,
+      plan,
+      onSetting: (key, updated) => {
+        if (key === 'seedsOffered') return;
+        if (this._applySettingLive(key, updated, afterResponse, batch)) requiresRestart = true;
+      }
+    });
+    if (result.secrets.includes('discord')) {
+      batch.applyDiscord = true;
+      batch.restartDiscord = true;
+    }
+    if (batch.refreshFabric) this._refreshFabric().catch((e) => this.emit('error', e));
+    // "Not for me" on the telemetry question also retires its dashboard prompt.
+    // Consent itself only ever happens in the telemetry walkthrough.
+    if (answers.telemetry === 'skip' && this.telemetryManager) this.telemetryManager.dismissPrompt();
+    if (batch.applyDiscord) {
+      this._applyDiscordConfig();
+      if (batch.restartDiscord) this._startDiscordBot().catch((e) => this.emit('error', e));
+    }
+    console.log(`[STAR-CITIZEN] node setup applied (${plan.record.preset}; ${result.applied.length} setting(s))`);
+    return {
+      success: true,
+      status: nodeSetup.setupStatus(result.settings),
+      applied: result.applied,
+      secrets: result.secrets,
+      answers: Object.assign({}, answers, { discordToken: '' }),
+      followUps: plan.followUps,
+      lines,
+      requiresRestart
+    };
+  }
+
+  /**
+   * Make one saved setting take effect in this process (PUT /settings/:name
+   * and node setup both call this). `afterResponse` runs work that must wait
+   * until the HTTP response is sent (rebinding HTTP, Offline Mode).
+   * @param {string} key setting name
+   * @param {Object} updated settings after the write
+   * @param {Function} [afterResponse] `(fn) => void`; default: run soon
+   * @param {Object} [batch] when given, Fabric refreshes and Discord restarts
+   *   are flagged on it (`refreshFabric`, `restartDiscord`) for the caller to
+   *   run once, instead of once per setting
+   * @returns {boolean} true when the change needs a restart
+   */
+  _applySettingLive (key, updated, afterResponse, batch) {
+    if (typeof afterResponse !== 'function') afterResponse = (fn) => setImmediate(fn);
+    const refreshFabric = () => {
+      if (batch) batch.refreshFabric = true;
+      else this._refreshFabric().catch((e) => this.emit('error', e));
+    };
+    let requiresRestart = ['logfile', 'channel'].includes(key);
+    if (key === 'peers') {
+      this.peers = (updated.peers || []).map((p) => this._normalizePeerRecord(p)).filter(Boolean);
+      refreshFabric();
+      requiresRestart = false;
+    }
+    if (key === 'fabricPort') {
+      this.settings.fabric.port = Number(updated.fabricPort) || 7777;
+      refreshFabric();
+      requiresRestart = false;
+    }
+    if (key === 'uplinkIntervalMs') { this.settings.uplink.intervalMs = updated.uplinkIntervalMs || 5000; requiresRestart = false; }
+    if (key === 'shareLogsGlobal') {
+      const was = this._shareLogsGlobal === true;
+      this._shareLogsGlobal = updated.shareLogsGlobal === true;
+      requiresRestart = false;
+      if (this._shareLogsGlobal && !was) this._requestHistoricalLogShare();
+    }
+    if (key === 'groupChatSeal') { this._groupChatSeal = updated.groupChatSeal === true; requiresRestart = false; }
+    if (key === 'requireSealedGroupChat') {
+      this._requireSealedGroupChat = updated.requireSealedGroupChat === true;
+      requiresRestart = false;
+    }
+    if (key === 'httpSharedMode') {
+      this._httpSharedMode = updated.httpSharedMode === true;
+      requiresRestart = false;
+      // Rebind after this response finishes — closing the server while the
+      // PUT is still open would deadlock server.close().
+      afterResponse(() => {
+        this._rebindHttpIfNeeded().catch((e) => this.emit('error', e));
+      });
+    }
+    if (key === 'offlineMode') {
+      this._offlineMode = updated.offlineMode === true;
+      requiresRestart = false;
+      afterResponse(() => {
+        this._applyOfflineMode().catch((e) => this.emit('error', e));
+      });
+    }
+    if (key === 'nickname') {
+      this._nickname = updated.nickname || null;
+      this._publishPeerAlias(this._nickname).catch((e) => this.emit('error', e));
+      this._publishLocalProfile().catch((e) => this.emit('error', e));
+      this._scheduleAccountDataReplay();
+      requiresRestart = false;
+    }
+    if (key === 'profile') {
+      this._profile = peerProfile.sanitizeProfile(updated.profile);
+      this._publishLocalProfile().catch((e) => this.emit('error', e));
+      this._scheduleAccountDataReplay();
+      requiresRestart = false;
+    }
+    if (key === 'fabricAdvertiseHost') {
+      this._fabricAdvertiseHost = updated.fabricAdvertiseHost || null;
+      if (this.fabricNetwork) {
+        this.fabricNetwork.setAdvertiseHost(this._fabricAdvertiseHost);
+        // Opt-in gate: only announce when broadcastPeering is on.
+        this.fabricNetwork.maybePublishPeeringOffer();
+      }
+      requiresRestart = false;
+    }
+    if (key === 'broadcastPeering') {
+      this._broadcastPeering = updated.broadcastPeering === true;
+      if (this.fabricNetwork) {
+        this.fabricNetwork.setBroadcastPeering(this._broadcastPeering);
+        if (this._broadcastPeering) {
+          this.fabricNetwork.maybePublishPeeringOffer({ force: true });
+        }
+      }
+      requiresRestart = false;
+    }
+    if (key === 'notifyMissionBroadcasts') { this._notifyMissionBroadcasts = updated.notifyMissionBroadcasts !== false; requiresRestart = false; }
+    if (key === 'voice') {
+      this._voiceSettings = groupVoiceSettings.sanitizeVoiceSettings(updated.voice);
+      requiresRestart = false;
+    }
+    if (key === 'primaryGroupId') {
+      this._primaryGroupId = settingsStore.sanitizePrimaryGroupId(updated.primaryGroupId);
+      requiresRestart = false;
+    }
+    if (key === 'groupOverlay') {
+      this._groupOverlay = updated.groupOverlay === true;
+      requiresRestart = false;
+    }
+    if (key === 'shareDiscordCatalog') {
+      this._shareDiscordCatalog = updated.shareDiscordCatalog === true;
+      if (this._shareDiscordCatalog) this._discordCatalogShareAt = 0;
+      requiresRestart = false;
+    }
+    if (key === 'sharePlaytimes') {
+      this._sharePlaytimes = updated.sharePlaytimes === true;
+      if (this._sharePlaytimes) this._publishGroupDataShareNow();
+      requiresRestart = false;
+    }
+    if (key === 'shareFiles') {
+      const on = updated.shareFiles === true;
+      if (this.registerStore) {
+        for (const row of localDocuments.list(this.registerStore) || []) {
+          if (!row || !row.id) continue;
+          if (on && row.published === true) {
+            localDocuments.setProfilePinned(this.registerStore, row.id, true, this._documentPublishOpts());
+          } else if (!on) {
+            localDocuments.setProfilePinned(this.registerStore, row.id, false, this._documentPublishOpts());
+          }
+        }
+      }
+      if (on || this._hasPinnedProfileFiles()) this._publishGroupDataShareNow();
+      requiresRestart = false;
+    }
+    if (key === 'corpusDirs' || key === 'corpusFiles') {
+      // Imported log folders/files apply live — sync into cumulative history.
+      requiresRestart = false;
+      this._syncCumulativeHistory().catch((e) => this.emit('error', e));
+    }
+    if (key.startsWith('snapshot')) { this._applySnapshotSettings(updated); requiresRestart = false; }
+    if (key.startsWith('notify')) { requiresRestart = false; }
+    if (key === 'sharePresence' || key === 'presenceVisibility' ||
+      key === 'presenceGroupIds' || key === 'shipOverrideSlug' ||
+      key === 'presenceAvailability' || key === 'presenceStatusText') {
+      this._applyPresenceSettings(updated);
+      if (this._sharePresence) {
+        this.publishPresence().catch((e) => this.emit('error', e));
+      }
+      requiresRestart = false;
+    }
+    if (key === 'presenceAvailability' || key === 'presenceStatusText' ||
+        key === 'sharePresence' || key === 'presenceVisibility' ||
+        key === 'presenceGroupIds' || key === 'shipOverrideSlug') {
+      // presence handlers above set requiresRestart
+    }
+    if (String(key).startsWith('discord')) {
+      if (batch) {
+        batch.applyDiscord = true;
+        if (['discordBotEnable', 'discordAppId', 'discordChannel'].includes(key)) batch.restartDiscord = true;
+      } else {
+        this._applyDiscordConfig();
+        if (['discordBotEnable', 'discordAppId', 'discordChannel'].includes(key)) {
+          this._startDiscordBot().catch((e) => this.emit('error', e));
+        }
+      }
+      requiresRestart = false;
+    }
+    return requiresRestart;
+  }
+
   _requireSession (req, send) {
     if (this._enforceRemoteAuth(req) && !this._authPubkey(req)) {
       send(401, { error: 'Authentication required (sign in with Passport at /sessions)' });
@@ -6885,12 +7441,74 @@ class StarCitizenService extends EventEmitter {
         note: claim.note || '',
         evidence: Array.isArray(claim.evidence) ? claim.evidence : [],
         completionGroupId: claim.completionGroupId || null,
+        payoutAddress: claim.payoutAddress || null,
         status: claim.status || 'pending',
         claimedAt: claim.claimedAt || new Date().toISOString()
       },
       mission: this._missionWireSnapshot(mission)
     };
     this.fabricNetwork.publishMissionClaim(payload);
+    return payload;
+  }
+
+  /** Wire shape of a mission application. */
+  _applicationWire (app) {
+    return {
+      id: app.id,
+      missionId: app.missionId,
+      applicantId: app.applicantId,
+      message: app.message || '',
+      createdAt: app.createdAt || new Date().toISOString()
+    };
+  }
+
+  /**
+   * Gossip a mission application (`MissionApplication`) so the mission's
+   * creator, on another node, can accept it. Skips missions created here.
+   * @param {Object} app
+   */
+  async publishMissionApplication (app) {
+    if (!app || !app.id || !app.missionId) return null;
+    if (!this._identity) return null;
+    await this._ensureFabric();
+    if (!this.fabricNetwork || !this.fabricNetwork.ready) return null;
+    const mission = this.missionManager ? this.missionManager.getMission(app.missionId) : null;
+    const payload = {
+      '@type': 'MissionApplication',
+      type: 'MissionApplication',
+      application: this._applicationWire(app),
+      mission: this._missionWireSnapshot(mission)
+    };
+    this.fabricNetwork.publishMissionApplication(payload);
+    return payload;
+  }
+
+  /**
+   * Gossip an application accept / reject (`MissionApplicationDecision`) so
+   * the applicant's node records them as a participant.
+   * @param {Object} app Decided application.
+   */
+  async publishMissionApplicationDecision (app) {
+    if (!app || !app.id || (app.status !== 'accepted' && app.status !== 'rejected')) return null;
+    if (!this._identity) return null;
+    await this._ensureFabric();
+    if (!this.fabricNetwork || !this.fabricNetwork.ready) return null;
+    const mission = this.missionManager ? this.missionManager.getMission(app.missionId) : null;
+    const payload = {
+      '@type': 'MissionApplicationDecision',
+      type: 'MissionApplicationDecision',
+      decision: {
+        applicationId: app.id,
+        missionId: app.missionId,
+        officerId: app.decidedBy || null,
+        decision: app.status === 'accepted' ? 'accept' : 'reject',
+        reason: app.reason || null,
+        decidedAt: app.decidedAt || new Date().toISOString()
+      },
+      application: this._applicationWire(app),
+      mission: this._missionWireSnapshot(mission)
+    };
+    this.fabricNetwork.publishMissionApplicationDecision(payload);
     return payload;
   }
 
@@ -6928,6 +7546,7 @@ class StarCitizenService extends EventEmitter {
           claimantId: row.claimantId,
           note: row.note || '',
           completionGroupId: row.completionGroupId || null,
+          payoutAddress: row.payoutAddress || null,
           claimedAt: row.claimedAt
         }
         : null,
@@ -7777,8 +8396,8 @@ class StarCitizenService extends EventEmitter {
           /^\/wallet\/construct\/?$/.test(pathname)));
       if (serveSpa) {
         let html;
+        const uiPath = path.join(__dirname, '..', 'assets', 'index.html');
         try {
-          const uiPath = path.join(__dirname, '..', 'assets', 'index.html');
           // Invalidate in-memory SPA shell when assets/index.html is rebuilt
           // (npm run build:browser) so desktop does not require a full restart.
           const st = fs.statSync(uiPath);
@@ -7788,9 +8407,24 @@ class StarCitizenService extends EventEmitter {
             this._uiHtmlMtimeMs = mtimeMs;
           }
           html = this._uiHtml;
-        } catch (_) {
-          html = '<h1>GoonCitizen</h1><p>UI missing — run <code>npm run build:browser</code> to generate assets/index.html from components/Dashboard.js.</p>';
+        } catch (err) {
+          // A present file that cannot be read yet (seen right after desktop
+          // launch, and while a build rewrites it) is not a missing UI: say
+          // so, log why, and reload until it reads.
+          const missing = err && err.code === 'ENOENT';
+          if (!missing && this._uiReadError !== String(err && err.message)) {
+            this._uiReadError = String(err && err.message);
+            console.error('[STAR-CITIZEN]', 'Could not read assets/index.html:', err && err.message);
+          }
+          const body = missing
+            ? '<p>UI missing — run <code>npm run build:browser</code> to generate assets/index.html from components/Dashboard.js.</p>'
+            : '<p>GoonCitizen is starting. This page reloads by itself.</p>';
+          html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>GoonCitizen</title>' +
+            '<meta http-equiv="refresh" content="2"></head><body><h1>GoonCitizen</h1>' + body + '</body></html>';
+          res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8', 'Retry-After': '2', 'Cache-Control': 'no-store' });
+          return res.end(html);
         }
+        this._uiReadError = null;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(html);
       }
@@ -7841,6 +8475,130 @@ class StarCitizenService extends EventEmitter {
       if (req.method === 'GET' && pathname === `${base}/analytics`) {
         if (!this._requireSession(req, send)) return;
         return send(200, this._analyticsDataset());
+      }
+      // GoonStrings: readability pack for global.ini (status / install / uninstall).
+      if (pathname === `${base}/strings` || pathname === `${base}/strings/install` || pathname === `${base}/strings/uninstall`) {
+        if (this.settings.mode === 'server' || this._isAndroidMode()) {
+          return send(400, { error: 'GoonStrings configures this computer\'s Star Citizen install (desktop only)' });
+        }
+        if (req.method === 'GET' && pathname === `${base}/strings`) {
+          if (!this._requireSession(req, send)) return;
+          return send(200, await goonStringsInstall.status(this._goonStringsOptions()));
+        }
+        if (req.method !== 'POST' || pathname === `${base}/strings`) return send(405, { error: 'method not allowed' });
+        if (this._enforceRemoteAuth(req) && !this._authPubkey(req)) {
+          return send(401, { error: 'Authentication required (sign in with Passport at /sessions)' });
+        }
+        const d = await body();
+        const opts = this._goonStringsOptions();
+        const channels = goonStringsInstall.findChannels(opts);
+        const target = channels.find((c) => (d.dir && c.dir === d.dir) || (!d.dir && d.channel && c.channel === String(d.channel).toUpperCase())) ||
+          (!d.dir && !d.channel && channels.length === 1 ? channels[0] : null);
+        if (!target) return send(400, { error: 'channel or dir required (one of the detected installs)', channels });
+        try {
+          const out = pathname.endsWith('/install')
+            ? await goonStringsInstall.install(target.dir, Object.assign(opts, { configure: d.configure !== false }))
+            : await goonStringsInstall.uninstall(target.dir, opts);
+          this._checkGoonStrings().catch(() => {});
+          return send(200, out);
+        } catch (e) {
+          return send(400, { error: e.message });
+        }
+      }
+      // Node operator setup (first launch): Hub's route + row shape for the
+      // checks, and this app's walkthrough. Local nodes only; a hosted relay
+      // is configured by its environment (docs/PRODUCTION.md).
+      if (pathname === '/services/setup/checks' || pathname === `${base}/setup` || pathname.startsWith(`${base}/setup/`)) {
+        if (!this._nodeSetupAvailable()) return send(400, { error: 'A hosted relay is configured by its environment, not setup' });
+        const checksOnly = pathname === '/services/setup/checks';
+        const sub = checksOnly ? '/checks' : (pathname.slice(`${base}/setup`.length) || '/');
+        if (req.method === 'GET') {
+          if (!this._requireSession(req, send)) return;
+          const probeNetwork = url.searchParams.get('network') !== '0';
+          if (sub === '/checks') return send(200, { checks: await this._collectSetupChecks({ probeNetwork }) });
+          if (sub === '/') {
+            const view = this._nodeSetupView();
+            if (url.searchParams.get('checks') === '1') view.checks = await this._collectSetupChecks({ probeNetwork });
+            return send(200, view);
+          }
+          return send(404, { error: 'not found' });
+        }
+        if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
+        if (this._enforceRemoteAuth(req) && !this._authPubkey(req)) {
+          return send(401, { error: 'Authentication required (sign in with Passport at /sessions)' });
+        }
+        if (!this.registerStore || !this.registerStore.persistent) return send(400, { error: 'No persistent store configured (settingsDir)' });
+        try {
+          const d = await body();
+          if (sub === '/preview') {
+            const { answers, errors, plan, lines } = this._nodeSetupPlan(d.answers || {});
+            return send(200, {
+              answers: Object.assign({}, answers, { discordToken: '' }),
+              errors,
+              plan: { settings: plan.settings, secrets: Object.keys(plan.secrets), followUps: plan.followUps, requiresRestart: plan.requiresRestart },
+              lines
+            });
+          }
+          if (sub === '/skip') {
+            skipSetup(this.registerStore);
+            return send(200, { status: nodeSetup.setupStatus(settingsStore.loadSettings(this.registerStore)) });
+          }
+          if (sub === '/') {
+            // Like Hub's POST /settings: once configured, only an explicit re-run.
+            const status = nodeSetup.setupStatus(settingsStore.loadSettings(this.registerStore));
+            if (status.configured && d.force !== true) {
+              return send(409, { error: 'This node is already set up. Send force: true to run setup again.', status });
+            }
+            return send(200, await this._applyNodeSetup(d.answers || {}, (fn) => res.once('finish', fn)));
+          }
+          return send(404, { error: 'not found' });
+        } catch (e) {
+          return send(e.statusCode || 400, { error: e.message, errors: e.errors || undefined });
+        }
+      }
+      // Star Citizen 5.0 game telemetry: setup walkthrough + local live state.
+      // Desktop only. Derived events are shared only with log sharing on.
+      if (pathname === `${base}/telemetry` || pathname.startsWith(`${base}/telemetry/`)) {
+        const tm = this.telemetryManager;
+        if (!tm) return send(400, { error: 'Game telemetry reads the Star Citizen client on this computer (desktop only)' });
+        const sub = pathname.slice(`${base}/telemetry`.length) || '/';
+        if (req.method === 'GET') {
+          if (!this._requireSession(req, send)) return;
+          if (sub === '/') return send(200, await tm.status({ probe: url.searchParams.get('probe') !== '0' }));
+          if (sub === '/journal') return send(200, { type: 'TelemetryJournal', data: tm.journal({ limit: url.searchParams.get('limit') }) });
+          return send(404, { error: 'not found' });
+        }
+        if (req.method !== 'POST' && req.method !== 'DELETE') return send(405, { error: 'method not allowed' });
+        if (this._enforceRemoteAuth(req) && !this._authPubkey(req)) {
+          return send(401, { error: 'Authentication required (sign in with Passport at /sessions)' });
+        }
+        if (!this.registerStore || !this.registerStore.persistent || !this.settings.settingsDir) {
+          return send(400, { error: 'No persistent store configured (settingsDir)' });
+        }
+        try {
+          if (req.method === 'DELETE' && sub === '/') {
+            tm.revoke();
+            return send(200, await tm.status({ probe: false }));
+          }
+          const d = req.method === 'POST' ? await body() : {};
+          if (sub === '/consent') {
+            if (d.accept !== true) return send(400, { error: 'accept: true required' });
+            tm.accept();
+          } else if (sub === '/dismiss') {
+            tm.dismissPrompt();
+          } else if (sub === '/passphrase') {
+            tm.setPassphrase({ passphrase: d.passphrase, fromUserCfg: d.fromUserCfg });
+          } else if (sub === '/settings') {
+            tm.update({ address: d.address, journal: d.journal });
+          } else if (sub === '/reconnect') {
+            tm.reconnect();
+          } else {
+            return send(404, { error: 'not found' });
+          }
+          return send(200, await tm.status({ probe: sub !== '/dismiss' }));
+        } catch (e) {
+          return send(400, { error: e.message });
+        }
       }
       // Player log corpus: every Game.log + logbackup feeding cumulative Analyze.
       if (req.method === 'GET' && pathname === `${base}/corpus`) {
@@ -8060,6 +8818,7 @@ class StarCitizenService extends EventEmitter {
               networkObserve: this._hubObserve,
               fabricAdvertiseHost: this._fabricAdvertiseHost || null,
               broadcastPeering: this._broadcastPeering === true,
+              rendezvous: this._rendezvousAddresses(),
               primaryGroupId: this._primaryGroupId || null,
               primaryGroupColor: this._primaryGroupColor(),
               defaultGroupMessageId: this._defaultGroupMessageId || null,
@@ -8089,147 +8848,15 @@ class StarCitizenService extends EventEmitter {
             return send(401, { error: 'Authentication required (sign in with Passport at /sessions)' });
           }
           if (!editable) return send(400, { error: 'No persistent store configured (settingsDir)' });
+          if (sMatch[1] === 'telemetry') {
+            // Consent and the passphrase go through the walkthrough only.
+            return send(400, { error: 'Use /services/star-citizen/telemetry to set up game telemetry' });
+          }
           const d = await body();
           try {
             const updated = settingsStore.putSetting(store, sMatch[1], d.value);
             // Live-applicable settings take effect immediately; the rest on restart.
-            let requiresRestart = ['logfile', 'channel'].includes(sMatch[1]);
-            if (sMatch[1] === 'peers') {
-              this.peers = (updated.peers || []).map((p) => this._normalizePeerRecord(p)).filter(Boolean);
-              this._refreshFabric().catch((e) => this.emit('error', e));
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'fabricPort') {
-              this.settings.fabric.port = Number(updated.fabricPort) || 7777;
-              this._refreshFabric().catch((e) => this.emit('error', e));
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'uplinkIntervalMs') { this.settings.uplink.intervalMs = updated.uplinkIntervalMs || 5000; requiresRestart = false; }
-            if (sMatch[1] === 'shareLogsGlobal') {
-              const was = this._shareLogsGlobal === true;
-              this._shareLogsGlobal = updated.shareLogsGlobal === true;
-              requiresRestart = false;
-              if (this._shareLogsGlobal && !was) this._requestHistoricalLogShare();
-            }
-            if (sMatch[1] === 'groupChatSeal') { this._groupChatSeal = updated.groupChatSeal === true; requiresRestart = false; }
-            if (sMatch[1] === 'requireSealedGroupChat') {
-              this._requireSealedGroupChat = updated.requireSealedGroupChat === true;
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'httpSharedMode') {
-              this._httpSharedMode = updated.httpSharedMode === true;
-              requiresRestart = false;
-              // Rebind after this response finishes — closing the server while the
-              // PUT is still open would deadlock server.close().
-              res.once('finish', () => {
-                this._rebindHttpIfNeeded().catch((e) => this.emit('error', e));
-              });
-            }
-            if (sMatch[1] === 'offlineMode') {
-              this._offlineMode = updated.offlineMode === true;
-              requiresRestart = false;
-              res.once('finish', () => {
-                this._applyOfflineMode().catch((e) => this.emit('error', e));
-              });
-            }
-            if (sMatch[1] === 'nickname') {
-              this._nickname = updated.nickname || null;
-              this._publishPeerAlias(this._nickname).catch((e) => this.emit('error', e));
-              this._publishLocalProfile().catch((e) => this.emit('error', e));
-              this._scheduleAccountDataReplay();
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'profile') {
-              this._profile = peerProfile.sanitizeProfile(updated.profile);
-              this._publishLocalProfile().catch((e) => this.emit('error', e));
-              this._scheduleAccountDataReplay();
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'fabricAdvertiseHost') {
-              this._fabricAdvertiseHost = updated.fabricAdvertiseHost || null;
-              if (this.fabricNetwork) {
-                this.fabricNetwork.setAdvertiseHost(this._fabricAdvertiseHost);
-                // Opt-in gate: only announce when broadcastPeering is on.
-                this.fabricNetwork.maybePublishPeeringOffer();
-              }
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'broadcastPeering') {
-              this._broadcastPeering = updated.broadcastPeering === true;
-              if (this.fabricNetwork) {
-                this.fabricNetwork.setBroadcastPeering(this._broadcastPeering);
-                if (this._broadcastPeering) {
-                  this.fabricNetwork.maybePublishPeeringOffer({ force: true });
-                }
-              }
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'notifyMissionBroadcasts') { this._notifyMissionBroadcasts = updated.notifyMissionBroadcasts !== false; requiresRestart = false; }
-            if (sMatch[1] === 'voice') {
-              this._voiceSettings = groupVoiceSettings.sanitizeVoiceSettings(updated.voice);
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'primaryGroupId') {
-              this._primaryGroupId = settingsStore.sanitizePrimaryGroupId(updated.primaryGroupId);
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'groupOverlay') {
-              this._groupOverlay = updated.groupOverlay === true;
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'shareDiscordCatalog') {
-              this._shareDiscordCatalog = updated.shareDiscordCatalog === true;
-              if (this._shareDiscordCatalog) this._discordCatalogShareAt = 0;
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'sharePlaytimes') {
-              this._sharePlaytimes = updated.sharePlaytimes === true;
-              if (this._sharePlaytimes) this._publishGroupDataShareNow();
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'shareFiles') {
-              const on = updated.shareFiles === true;
-              if (this.registerStore) {
-                for (const row of localDocuments.list(this.registerStore) || []) {
-                  if (!row || !row.id) continue;
-                  if (on && row.published === true) {
-                    localDocuments.setProfilePinned(this.registerStore, row.id, true, this._documentPublishOpts());
-                  } else if (!on) {
-                    localDocuments.setProfilePinned(this.registerStore, row.id, false, this._documentPublishOpts());
-                  }
-                }
-              }
-              if (on || this._hasPinnedProfileFiles()) this._publishGroupDataShareNow();
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'corpusDirs' || sMatch[1] === 'corpusFiles') {
-              // Imported log folders/files apply live — sync into cumulative history.
-              requiresRestart = false;
-              this._syncCumulativeHistory().catch((e) => this.emit('error', e));
-            }
-            if (sMatch[1].startsWith('snapshot')) { this._applySnapshotSettings(updated); requiresRestart = false; }
-            if (sMatch[1].startsWith('notify')) { requiresRestart = false; }
-            if (sMatch[1] === 'sharePresence' || sMatch[1] === 'presenceVisibility' ||
-              sMatch[1] === 'presenceGroupIds' || sMatch[1] === 'shipOverrideSlug' ||
-              sMatch[1] === 'presenceAvailability' || sMatch[1] === 'presenceStatusText') {
-              this._applyPresenceSettings(updated);
-              if (this._sharePresence) {
-                this.publishPresence().catch((e) => this.emit('error', e));
-              }
-              requiresRestart = false;
-            }
-            if (sMatch[1] === 'presenceAvailability' || sMatch[1] === 'presenceStatusText' ||
-                sMatch[1] === 'sharePresence' || sMatch[1] === 'presenceVisibility' ||
-                sMatch[1] === 'presenceGroupIds' || sMatch[1] === 'shipOverrideSlug') {
-              // presence handlers above set requiresRestart
-            }
-            if (String(sMatch[1]).startsWith('discord')) {
-              this._applyDiscordConfig();
-              if (['discordBotEnable', 'discordAppId', 'discordChannel'].includes(sMatch[1])) {
-                this._startDiscordBot().catch((e) => this.emit('error', e));
-              }
-              requiresRestart = false;
-            }
+            const requiresRestart = this._applySettingLive(sMatch[1], updated, (fn) => res.once('finish', fn));
             return send(200, {
               success: true,
               settings: updated,
@@ -8311,7 +8938,7 @@ class StarCitizenService extends EventEmitter {
             // Loopback to *another* port is valid (local Hub faucet on :7777 while
             // desktop listens on :7778). Same-port loopback is caught as self below.
             if (FabricNetwork.isSelfFabricAddress(address, this._selfFabricDialOpts())) {
-              return send(400, { error: 'refusing to dial this node (self) — set fabricAdvertiseHost / FABRIC_PUBLIC_HOST if this keeps happening' });
+              return send(400, { error: 'That address is this Fabric node itself. If you did not enter your own address, set Advertise host under Settings → Privacy.' });
             }
             if (this.peers.some((p) => p.address === address)) return send(400, { error: 'peer already exists' });
             const peer = {
@@ -8320,6 +8947,7 @@ class StarCitizenService extends EventEmitter {
               label: d.label || null,
               enabled: d.enabled !== false,
               shareLogs: d.shareLogs === true,
+              rendezvous: d.rendezvous === true || FabricNetwork.DEFAULT_RENDEZVOUS.includes(address),
               expectedPubkey: parsed.pubkey || (d.pubkey ? String(d.pubkey).trim().toLowerCase() : null)
             };
             this.peers.push(peer);
@@ -8336,8 +8964,8 @@ class StarCitizenService extends EventEmitter {
             if (!this._identity) {
               return send(400, { error: 'Unlock your identity to announce peering' });
             }
-            if (!this._fabricAdvertiseHost) {
-              return send(400, { error: 'Set fabricAdvertiseHost before announcing (Settings or Network → Peers)' });
+            if (!this._fabricAdvertiseHost && !this._rendezvousAddresses().length) {
+              return send(400, { error: 'Announcing needs a rendezvous peer (mark one on the Peers tab) or a public advertise host' });
             }
             try {
               await this._ensureFabric();
@@ -8813,6 +9441,7 @@ class StarCitizenService extends EventEmitter {
             if (d.enabled !== undefined) peer.enabled = !!d.enabled;
             if (d.label !== undefined) peer.label = d.label || null;
             if (d.shareLogs !== undefined) peer.shareLogs = !!d.shareLogs;
+            if (d.rendezvous !== undefined) peer.rendezvous = !!d.rendezvous;
             this._persistPeers();
             this._refreshFabric().catch((e) => this.emit('error', e));
             if (peer.shareLogs === true && !wasShare && !this._shareLogsGlobal) {
@@ -8832,7 +9461,7 @@ class StarCitizenService extends EventEmitter {
         if (req.method === 'GET' && pathname === `${base}/logslice`) {
           if (!this._requireSession(req, send)) return;
           const info = this._logInfo();
-          if (!info.exists) return send(404, { error: 'Game.log not found — set the path in Settings or SC_LOGFILE' });
+          if (!info.exists) return send(404, { error: 'Game.log not found. Choose your Star Citizen Game.log under Settings → Game & overlay.' });
           const bytes = Math.min(Math.max(parseInt(url.searchParams.get('bytes'), 10) || 65536, 1024), 512 * 1024);
           let start = url.searchParams.get('start');
           start = start === null || start === 'end' ? Math.max(0, info.size - bytes) : Math.max(0, parseInt(start, 10) || 0);
@@ -9366,7 +9995,9 @@ class StarCitizenService extends EventEmitter {
       const cm = this.chatManager;
       if (cm && req.method === 'GET' && pathname === `${base}/chat/channels`) {
         if (!requireAuth()) return;
-        return send(200, { type: 'Collection', data: cm.channelsFor(viewer, { enforceMembership: serverMode }) });
+        // Desktop (no session): list DMs for the unlocked identity.
+        const chatViewer = viewer || (remoteAuth ? null : this._localActorPubkey(req));
+        return send(200, { type: 'Collection', data: cm.channelsFor(chatViewer, { enforceMembership: serverMode }) });
       }
       if (cm && pathname === `${base}/chat/messages`) {
         if (req.method === 'GET') {
@@ -9391,7 +10022,7 @@ class StarCitizenService extends EventEmitter {
           let rows = chatDelivery.enrichChatMessages(
             this.registerStore,
             listed,
-            viewer || (this._identity && this._identity.pubkey) || null
+            viewer || this._localActorPubkey(req, this._chatChannelGroup(channel)) || null
           );
           if (discordGuildCatalog.parseDiscordChatChannel(channel)) {
             rows = discordIdentityLink.applyLinksToMessages(rows, this._discordIdentityLinks);
@@ -9432,7 +10063,7 @@ class StarCitizenService extends EventEmitter {
               // Shared-mode LAN clients never inherit the unlocked key.
               const author = remoteAuth
                 ? viewer
-                : (viewer || (this._identity && this._identity.pubkey) || d.author || null);
+                : (viewer || this._localActorPubkey(req, this._chatChannelGroup(d.channel || 'global')) || d.author || null);
               if (!author) return send(401, { error: 'Unlock your identity to chat' });
               if (!cm.canAccess(d.channel || 'global', author, { enforceMembership: remoteAuth })) {
                 return send(403, { error: 'forbidden: not a member of this channel' });
@@ -9579,7 +10210,7 @@ class StarCitizenService extends EventEmitter {
       const pinMatch = pathname.match(new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/chat/messages/([^/]+)/pin$`));
       if (cm && pinMatch && req.method === 'POST') {
         if (!requireAuth()) return;
-        const author = viewer || (this._identity && this._identity.pubkey) || null;
+        let author = viewer || this._localActorPubkey(req) || null;
         if (!author) return send(401, { error: 'Unlock your identity to pin messages' });
         const ChatManager = require('../services/ChatManager');
         const {
@@ -9591,6 +10222,7 @@ class StarCitizenService extends EventEmitter {
           const id = decodeURIComponent(pinMatch[1]);
           const rec = cm.get(id);
           if (!rec) return send(404, { error: 'message not found' });
+          if (!viewer) author = this._localActorPubkey(req, this._chatChannelGroup(rec.channel)) || author;
           if (!cm.canAccess(rec.channel, author, { enforceMembership: remoteAuth })) {
             return send(403, { error: 'forbidden: not a member of this channel' });
           }
@@ -9633,7 +10265,7 @@ class StarCitizenService extends EventEmitter {
         const chatDelivery = require('../functions/chatDelivery');
         const hash = decodeURIComponent(deliveryGet[1]).toLowerCase();
         const record = this.registerStore && this.registerStore.get('contractmessagecommits', hash);
-        const me = viewer || (this._identity && this._identity.pubkey) || null;
+        const me = viewer || this._localActorPubkey(req) || null;
         return send(200, {
           type: 'DeliverySync',
           data: {
@@ -9694,7 +10326,7 @@ class StarCitizenService extends EventEmitter {
         if (!requireAuth()) return;
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
-        const actor = viewer || (this._identity && this._identity.pubkey);
+        const actor = viewer || this._localActorPubkey(req, group);
         if (!actor || !group.includes(actor)) return send(403, { error: 'forbidden: members only' });
         const d = req.method === 'POST' ? await body() : {};
         try {
@@ -9731,7 +10363,7 @@ class StarCitizenService extends EventEmitter {
         if (!requireAuth()) return;
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
-        const actor = viewer || (this._identity && this._identity.pubkey);
+        const actor = viewer || this._localActorPubkey(req, group);
         if (!actor || !group.includes(actor)) return send(403, { error: 'forbidden: members only' });
         const d = await body();
         try {
@@ -9756,7 +10388,7 @@ class StarCitizenService extends EventEmitter {
       if ((gmatch = pathname.match(new RegExp(`^${base}/groups/([^/]+)/invites/([^/]+)/(accept|reject)$`))) && req.method === 'POST') {
         if (!gm) return send(503, { error: 'Group system not available' });
         if (!requireAuth()) return;
-        const actor = viewer || (this._identity && this._identity.pubkey);
+        const actor = viewer || this._localActorPubkey(req, gm.findGroup(gmatch[1]));
         if (!actor) return send(401, { error: 'Authentication required' });
         try {
           const data = await this.respondToGroupFederationInvite(gmatch[1], gmatch[2], actor, gmatch[3] === 'accept');
@@ -9771,7 +10403,7 @@ class StarCitizenService extends EventEmitter {
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
         if (req.method === 'GET') {
-          const view = gm.viewFor(group, viewer);
+          const view = gm.viewFor(group, viewer || (remoteAuth ? null : this._localActorPubkey(req, group)));
           if (!view) return send(403, { error: 'forbidden: this group is private' });
           return send(200, { type: 'Group', data: view });
         }
@@ -9788,7 +10420,7 @@ class StarCitizenService extends EventEmitter {
         if (!this._requireSession(req, send)) return;
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
-        const view = gm.viewFor(group, viewer);
+        const view = gm.viewFor(group, viewer || (remoteAuth ? null : this._localActorPubkey(req, group)));
         if (!view) return send(403, { error: 'forbidden: this group is private' });
         const sid = group.rsiTag || null;
         if (!sid) {
@@ -9813,9 +10445,9 @@ class StarCitizenService extends EventEmitter {
         if (!gm) return send(503, { error: 'Group system not available' });
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
-        const view = gm.viewFor(group, viewer);
+        const view = gm.viewFor(group, viewer || (remoteAuth ? null : this._localActorPubkey(req, group)));
         if (!view) return send(403, { error: 'forbidden: this group is private' });
-        const me = viewer || (this._identity && this._identity.pubkey) || null;
+        const me = viewer || this._localActorPubkey(req, group) || null;
         const isMember = !!(me && Array.isArray(group.members) && group.members.includes(me));
         if (!isMember && group.visibility !== 'public') {
           return send(403, { error: 'forbidden: members only' });
@@ -9831,9 +10463,9 @@ class StarCitizenService extends EventEmitter {
         if (!gm) return send(503, { error: 'Group system not available' });
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
-        const view = gm.viewFor(group, viewer);
+        const view = gm.viewFor(group, viewer || (remoteAuth ? null : this._localActorPubkey(req, group)));
         if (!view) return send(403, { error: 'forbidden: this group is private' });
-        const me = viewer || (this._identity && this._identity.pubkey) || null;
+        const me = viewer || this._localActorPubkey(req, group) || null;
         const isMember = !!(me && Array.isArray(group.members) && group.members.includes(me));
         if (!isMember && group.visibility !== 'public') {
           return send(403, { error: 'forbidden: members only' });
@@ -9896,20 +10528,14 @@ class StarCitizenService extends EventEmitter {
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
         try {
-          const result = d.remove
-            ? gm.proposeChange({
-              groupId: group.id,
-              action: 'member.remove',
-              actor,
-              member: d.pubkey
-            })
-            : gm.proposeChange({
-              groupId: group.id,
-              action: 'member.add',
-              actor,
-              member: d.pubkey,
-              role: d.role
-            });
+          const action = d.promote ? 'signer.promote' : (d.remove ? 'member.remove' : 'member.add');
+          const result = gm.proposeChange({
+            groupId: group.id,
+            action,
+            actor,
+            member: d.pubkey,
+            role: action === 'member.add' ? (d.role || 'reader') : undefined
+          });
           return send(result.adopted || !result.proposal ? 200 : 202, {
             type: result.adopted ? 'Group' : 'GroupChangeProposal',
             data: result.adopted ? result.group : result.proposal,
@@ -9924,7 +10550,8 @@ class StarCitizenService extends EventEmitter {
         if (!gm) return send(503, { error: 'Group system not available' });
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
-        if (!viewer || !gm.isMember(group.id, viewer)) {
+        const member = viewer || (remoteAuth ? null : this._localActorPubkey(req, group));
+        if (!member || !gm.isMember(group.id, member)) {
           return send(403, { error: 'forbidden: members only' });
         }
         if (req.method === 'GET') {
@@ -9944,9 +10571,7 @@ class StarCitizenService extends EventEmitter {
         const proposal = gm.getProposal(gmatch[2]);
         if (!proposal || proposal.groupId !== group.id) return send(404, { error: 'proposal not found' });
         const d = await body();
-        const actor = viewer || d.actor || (
-          remoteAuth ? null : (this._unlockedPubkey || (this._identity && this._identity.pubkey) || null)
-        );
+        const actor = viewer || d.actor || (remoteAuth ? null : this._localActorPubkey(req, group));
         try {
           let signature = d.signature || null;
           const { pubkeysMatch } = require('../functions/identity');
@@ -9983,15 +10608,17 @@ class StarCitizenService extends EventEmitter {
         const group = gm.findGroup(gmatch[1]);
         if (!group) return send(404, { error: 'Group not found' });
         if (req.method === 'GET') {
-          if (!viewer || group.creator !== viewer) return send(403, { error: 'forbidden: only the creator can list join applications' });
+          const creator = viewer || (remoteAuth ? null : this._localActorPubkey(req, group));
+          if (!creator || !gm.sameActor(group.creator, creator)) return send(403, { error: 'forbidden: only the creator can list join applications' });
           return send(200, { type: 'Collection', data: gm.getGroupApplications(group.id) });
         }
         if (req.method === 'POST') {
           if (!requireAuth()) return;
           const d = await body();
-          // Local relay: publishing identity is the default applicant when no Bearer.
+          // Local relay: the unlocked identity (what the UI shows) applies when
+          // no session; remote-auth requests were already required to sign in.
           const applicant = viewer
-            || (this._identity && this._identity.pubkey)
+            || (remoteAuth ? null : this._localActorPubkey(req))
             || d.applicantId;
           try { return send(200, { type: 'GroupApplication', data: await gm.applyToGroup(group.id, applicant, d.message) }); }
           catch (e) { return send(e.code === 'FORBIDDEN' ? 403 : 400, { error: e.message }); }
@@ -10001,10 +10628,13 @@ class StarCitizenService extends EventEmitter {
         if (!gm) return send(503, { error: 'Group system not available' });
         if (!requireAuth()) return;
         const d = await body();
+        const application = gm.store.get('groupapplications', gmatch[1]);
+        const appGroup = application ? gm.findGroup(application.groupId) : null;
+        const actor = viewer || d.actor || (remoteAuth ? null : this._localActorPubkey(req, appGroup));
         try {
           return send(200, {
             type: 'GroupApplication',
-            data: await gm.decideApplication(Object.assign({}, d, { applicationId: gmatch[1], actor: viewer || d.actor }))
+            data: await gm.decideApplication(Object.assign({}, d, { applicationId: gmatch[1], actor }))
           });
         } catch (e) {
           return send(e.code === 'FORBIDDEN' ? 403 : /not found/i.test(e.message) ? 404 : 400, { error: e.message });
@@ -10021,7 +10651,7 @@ class StarCitizenService extends EventEmitter {
       if (req.method === 'POST' && pathname === `${base}/events`) {
         if (this.settings.ingest.httpEnable !== true) {
           return send(403, {
-            error: 'HTTP event ingest is disabled; use Fabric Peer SCEventBatch (set ingest.httpEnable or SC_HTTP_INGEST=1 for legacy)'
+            error: 'HTTP event ingest is disabled on this relay. Send events over the Fabric network instead.'
           });
         }
         const envelope = await body();
@@ -10060,7 +10690,7 @@ class StarCitizenService extends EventEmitter {
             if (this.settings.ingest.requireSigned) {
               if (this.settings.ingest.httpEnable !== true) {
                 return send(403, {
-                  error: 'HTTP collection ingest is disabled; use Fabric Peer (set ingest.httpEnable or SC_HTTP_INGEST=1 for legacy)'
+                  error: 'HTTP collection ingest is disabled on this relay. Send records over the Fabric network instead.'
                 });
               }
               const check = this._checkEnvelope(data);
@@ -10167,12 +10797,17 @@ class StarCitizenService extends EventEmitter {
       }
       if ((mr = pathname.match(new RegExp(`^${base}/missions/([^/]+)/apply$`))) && req.method === 'POST') {
         if (!requireAuth()) return;
-        const d = await body(); return run(() => reg.applyToMission(Object.assign({}, d, { missionId: mr[1], applicantId: this._actor(req, d.applicantId) })), 'Application');
+        const d = await body();
+        return run(async () => {
+          const app = await reg.applyToMission(Object.assign({}, d, { missionId: mr[1], applicantId: this._actor(req, d.applicantId) }));
+          if (app && app.status === 'pending') this.publishMissionApplication(app).catch((e) => this.emit('error', e));
+          return app;
+        }, 'Application');
       }
       if ((mr = pathname.match(new RegExp(`^${base}/missions/([^/]+)/broadcast$`))) && req.method === 'POST') {
         if (this._offlineResponse(send)) return;
         if (!requireAuth()) return;
-        const actor = this._actor(req, null) || (this._identity && this._identity.pubkey) || null;
+        const actor = this._actor(req, null);
         const d = await body();
         try {
           const data = await this.broadcastMission(mr[1], actor, {
@@ -10188,7 +10823,7 @@ class StarCitizenService extends EventEmitter {
       if ((mr = pathname.match(new RegExp(`^${base}/missions/([^/]+)/share$`))) && (req.method === 'GET' || req.method === 'POST')) {
         if (this._offlineResponse(send)) return;
         if (!requireAuth()) return;
-        const actor = this._actor(req, null) || (this._identity && this._identity.pubkey) || null;
+        const actor = this._actor(req, null);
         const d = req.method === 'POST' ? await body() : {};
         try {
           const data = await this.createMissionShare(mr[1], actor, {
@@ -10221,7 +10856,7 @@ class StarCitizenService extends EventEmitter {
         const rec = this._getMissionBroadcast(mr[1]);
         if (!rec) return send(404, { error: 'Broadcast not found' });
         if (rec.status !== 'pending') return send(400, { error: `broadcast already ${rec.status}` });
-        const actor = this._actor(req, null) || (this._identity && this._identity.pubkey) || null;
+        const actor = this._actor(req, null);
         if (mr[2] === 'ignore') {
           rec.status = 'ignored';
           rec.resolvedAt = new Date().toISOString();
@@ -10277,7 +10912,7 @@ class StarCitizenService extends EventEmitter {
           // Prefer the dedicated broadcast accept/ignore endpoints for missions.
           return send(400, { error: 'Use /missionbroadcasts/:id/ignore for mission offers' });
         }
-        const actor = this._actor(req, null) || (this._identity && this._identity.pubkey) || null;
+        const actor = this._actor(req, null);
         const updated = registerInbox.patch(this.registerStore, row.id, {
           status: 'ignored',
           actionable: false,
@@ -10297,13 +10932,25 @@ class StarCitizenService extends EventEmitter {
       }
       if ((mr = pathname.match(new RegExp(`^${base}/applications/([^/]+)/decision$`))) && req.method === 'POST') {
         if (!requireAuth()) return;
-        const d = await body(); return run(() => reg.decideApplication(Object.assign({}, d, { applicationId: mr[1], officerId: this._actor(req, d.officerId) })), 'Application');
+        const d = await body();
+        return run(async () => {
+          const app = await reg.decideApplication(Object.assign({}, d, { applicationId: mr[1], officerId: this._actor(req, d.officerId) }));
+          this.publishMissionApplicationDecision(app).catch((e) => this.emit('error', e));
+          return app;
+        }, 'Application');
       }
       if ((mr = pathname.match(new RegExp(`^${base}/claims/([^/]+)/validate$`))) && req.method === 'POST') {
         if (!requireAuth()) return;
         const d = await body();
         return run(async () => {
-          const validation = await reg.validateClaim(Object.assign({}, d, { claimId: mr[1], officerId: this._actor(req, d.officerId) }));
+          const local = d.decision === 'approve' && !d.signatures && !this._enforceRemoteAuth(req)
+            ? this._localAcceptanceSignatures(mr[1])
+            : null;
+          const validation = await reg.validateClaim(Object.assign({}, d, {
+            claimId: mr[1],
+            officerId: this._actor(req, d.officerId),
+            signatures: d.signatures || local || undefined
+          }));
           this.publishMissionClaimDecision(validation).catch((e) => this.emit('error', e));
           return validation;
         }, 'Validation');
@@ -10338,7 +10985,7 @@ class StarCitizenService extends EventEmitter {
         if (this._offlineResponse(send)) return;
         const btcCfg = Object.assign({}, this.settings.bitcoin || {});
         if (!hubBitcoinProxy.isBitcoinEnabled(this.settings)) {
-          return send(503, { error: 'Bitcoin wallet disabled (settings.bitcoin.enable)' });
+          return send(503, { error: 'The Bitcoin wallet is turned off on this Fabric node.' });
         }
         const btc = hubBitcoinProxy.withResolvedHubAdminToken({
           hub: hubBitcoinProxy.normalizeHubBase(btcCfg.hub),
@@ -10433,11 +11080,25 @@ class StarCitizenService extends EventEmitter {
         }
       }
 
+      // ---- Peer document offers at Hub's paths (shared documentoffers State) ----
+      const offersDocMatch = /^\/documents\/([^/]+)\/offers$/.exec(pathname);
+      if (pathname === '/offers' || offersDocMatch) {
+        if (req.method !== 'GET') return send(405, { error: 'GET only' });
+        if (!hubDocumentExchangeProxy.isDocumentsEnabled(this.settings)) {
+          return send(503, { error: 'File sharing (Document Exchange) is turned off on this Fabric node.' });
+        }
+        if (!requireAuth()) return;
+        const documentId = offersDocMatch
+          ? decodeURIComponent(offersDocMatch[1])
+          : String(url.searchParams.get('documentId') || url.searchParams.get('id') || '').trim();
+        return send(200, this._listDocumentOffers(documentId, { public: true }));
+      }
+
       // ---- Local document catalog (this node — not hub.fabric.pub) ----
       const docsPath = `${base}/documents`;
       if (pathname === docsPath || pathname.startsWith(`${docsPath}/`)) {
         if (!hubDocumentExchangeProxy.isDocumentsEnabled(this.settings)) {
-          return send(503, { error: 'Document Exchange disabled (settings.documents.enable)' });
+          return send(503, { error: 'File sharing (Document Exchange) is turned off on this Fabric node.' });
         }
         try {
           if (pathname === docsPath && req.method === 'GET') {
@@ -10488,16 +11149,11 @@ class StarCitizenService extends EventEmitter {
             return send(200, { type: 'DocumentInventory', data: queried, local: true });
           }
           if (pathname === `${docsPath}/offers` && req.method === 'GET') {
+            // Legacy path; Hub's are GET /offers and GET /documents/:id/offers.
             if (!requireAuth()) return;
             const documentId = String(url.searchParams.get('documentId') || url.searchParams.get('id') || '').trim();
-            const offers = documentId
-              ? documentOffers.offersForDocument({
-                store: this.registerStore,
-                documentId,
-                aliases: this._documentOfferAliases()
-              })
-              : documentOffers.sortOffersByPrice(documentOffers.list(this.registerStore));
-            return send(200, { type: 'DocumentOffers', data: { offers, documentId: documentId || null } });
+            const result = this._listDocumentOffers(documentId);
+            return send(200, { type: 'DocumentOffers', data: { offers: result.offers, documentId: result.documentId } });
           }
           if (pathname === `${docsPath}/market` && req.method === 'GET') {
             if (!requireAuth()) return;
@@ -10620,7 +11276,7 @@ class StarCitizenService extends EventEmitter {
         }
         try {
           const bitcoinEnable = hubBitcoinProxy.isBitcoinEnabled(this.settings);
-          const data = Object.assign(this.groupWallets.wallet(group, viewer || (this._identity && this._identity.pubkey)), {
+          const data = Object.assign(this.groupWallets.wallet(group, viewer || this._localActorPubkey(req, group)), {
             bitcoinEnable,
             balanceSats: null,
             utxos: [],
@@ -10658,7 +11314,7 @@ class StarCitizenService extends EventEmitter {
         }
         if (req.method === 'POST') {
           if (!requireAuth()) return;
-          const actor = viewer || (this._identity && this._identity.pubkey);
+          const actor = viewer || this._localActorPubkey(req, group);
           if (!actor) return send(403, { error: 'forbidden: unlock your identity' });
           const d = await body();
           await this._ensureFabric().catch(() => null);
@@ -10728,6 +11384,21 @@ class StarCitizenService extends EventEmitter {
         if (!m || !m.escrow) return send(404, { error: 'Mission escrow not found' });
         const d = await body();
         try {
+          if (d.sign || d.psbt) {
+            // Sign with this desktop's authority key(s) and/or merge a copy
+            // signed elsewhere; broadcast once the escrow threshold is met.
+            if (!m.escrow.payoutPsbt) {
+              await pm.buildPayout(m.escrow, d.toAddress || m.escrow.payeeAddress || null);
+            }
+            const signer = d.sign && !this._enforceRemoteAuth(req) ? this._localPayoutSignerFor(m.escrow) : null;
+            if (d.sign && !signer && !d.psbt) {
+              return send(400, { error: 'None of this mission\'s escrow keys is unlocked on this computer. Unlock an authority identity, or sign the PSBT in your own wallet.' });
+            }
+            const result = await pm.signPayout(m.escrow, { signer, psbt: d.psbt || null });
+            reg.store.put('missions', m.id, m);
+            if (result.txid) reg._audit(this._actor(req, d.actor), 'escrow.paid', 'mission', m.id, result.txid);
+            return send(200, { type: result.txid ? 'Payout' : 'PayoutPsbt', data: result });
+          }
           if (d.signedTxHex) {
             const result = await pm.broadcastPayout(m.escrow, d.signedTxHex);
             reg.store.put('missions', m.id, m);
@@ -11215,6 +11886,72 @@ class StarCitizenService extends EventEmitter {
     this._localSigner = typeof signer === 'function' ? signer : null;
   }
 
+  /**
+   * Desktop hook: sign a canonical acceptance message with a local key.
+   * `signer(message, pubkey)` returns `{ pubkey, signature }` (BIP340 over the
+   * message bytes) when the shell holds `pubkey`, else null. The relay only
+   * passes messages it built itself (`MissionManager#acceptanceMessage`).
+   * @param {Function|null} signer
+   */
+  setLocalAcceptanceSigner (signer) {
+    this._localAcceptanceSigner = typeof signer === 'function' ? signer : null;
+  }
+
+  /**
+   * Desktop hook that signs a mission escrow payout PSBT with a local key.
+   * @param {Function|null} signer `(psbtBase64, pubkey, network) => { psbt, signed }|null`
+   */
+  setLocalPayoutSigner (signer) {
+    this._localPayoutSigner = typeof signer === 'function' ? signer : null;
+  }
+
+  /**
+   * Payout signer limited to the local desktop keys (unlocked, then
+   * publishing) that are escrow keys; null when no signer is set.
+   * @param {Object} escrow
+   * @returns {Function|null}
+   */
+  _localPayoutSignerFor (escrow) {
+    if (!this._localPayoutSigner || !escrow) return null;
+    const { pubkeysMatch } = require('../functions/identity');
+    const local = [this._unlockedPubkey, this._identity && this._identity.pubkey].filter(Boolean);
+    const network = escrow.network || (this.settings.payouts && this.settings.payouts.network) || 'regtest';
+    return async (psbt, key) => {
+      if (!local.some((pk) => pubkeysMatch(pk, key))) return null;
+      return this._localPayoutSigner(psbt, key, network);
+    };
+  }
+
+  /**
+   * Authority signatures for approving `claimId`, made by the local desktop
+   * keys (unlocked identity, then the publishing identity) that are mission
+   * authorities. Null when no local key is an authority or no signer is set.
+   * @param {string} claimId
+   * @returns {Object<string, string>|null}
+   */
+  _localAcceptanceSignatures (claimId) {
+    const mm = this.missionManager;
+    if (!mm || !this._localAcceptanceSigner) return null;
+    const claim = mm.store.get('claims', claimId);
+    if (!claim) return null;
+    const mission = mm.missions.find((m) => m.id === claim.missionId);
+    const keys = mission && mission.authorities && Array.isArray(mission.authorities.keys)
+      ? mission.authorities.keys.map(String)
+      : [];
+    if (!keys.length) return null;
+    const { pubkeysMatch } = require('../functions/identity');
+    const message = mm.acceptanceMessage(mission, claim);
+    const local = [this._unlockedPubkey, this._identity && this._identity.pubkey].filter(Boolean);
+    const signatures = {};
+    for (const pubkey of local) {
+      const authority = keys.find((k) => pubkeysMatch(k, pubkey));
+      if (!authority || signatures[authority]) continue;
+      const signed = this._localAcceptanceSigner(message, pubkey);
+      if (signed && signed.signature) signatures[authority] = signed.signature;
+    }
+    return Object.keys(signatures).length ? signatures : null;
+  }
+
   /** @deprecated Use {@link #_fabricPeerAddresses}; kept for older tests. */
   _uplinkTargets () {
     return this._fabricPeerAddresses();
@@ -11295,6 +12032,24 @@ class StarCitizenService extends EventEmitter {
         try {
           this._ingestMissionBroadcast(resolved, object || {});
           this.emit('ingest', { source: resolved, received: 1, created: 1, via: 'fabric' });
+        } catch (e) { this.emit('error', e); }
+      },
+      onMissionApplication: (object, source, meta) => {
+        const actor = meta && meta.msg && meta.msg.actor;
+        const resolved = actorId(source, actor);
+        if (!resolved) return;
+        try {
+          this._ingestMissionApplication(resolved, object || {});
+          this.emit('ingest', { source: resolved, received: 1, created: 1, via: 'fabric', kind: 'MissionApplication' });
+        } catch (e) { this.emit('error', e); }
+      },
+      onMissionApplicationDecision: (object, source, meta) => {
+        const actor = meta && meta.msg && meta.msg.actor;
+        const resolved = actorId(source, actor);
+        if (!resolved) return;
+        try {
+          this._ingestMissionApplicationDecision(resolved, object || {});
+          this.emit('ingest', { source: resolved, received: 1, created: 1, via: 'fabric', kind: 'MissionApplicationDecision' });
         } catch (e) { this.emit('error', e); }
       },
       onMissionClaim: (object, source, meta) => {
@@ -11490,6 +12245,9 @@ class StarCitizenService extends EventEmitter {
       },
       onPeeringCandidate: (ev) => {
         if (!ev || !Array.isArray(ev.addresses)) return;
+        // Reached through a rendezvous node: FabricNetwork already dials one
+        // when needed; the hubs it names are not new roster peers.
+        if (ev.via === 'rendezvous') return;
         this._considerDiscoveredPeers(ev.addresses, ev.kind || 'gossip', {
           pubkey: ev.pubkey || null,
           peering: ev.peering || null
@@ -11702,7 +12460,12 @@ class StarCitizenService extends EventEmitter {
           if (kind === starjumpFleet.FLEET_SHARE_TYPE ||
             (inner && (inner.kind === starjumpFleet.FLEET_SHARE_TYPE || inner.type === starjumpFleet.FLEET_SHARE_TYPE))) {
             const fleetObj = inner && inner.kind === starjumpFleet.FLEET_SHARE_TYPE ? inner : (inner || object);
-            this._ingestFleetShare(fleetObj, resolved);
+            try {
+              this._ingestFleetShare(fleetObj, resolved);
+            } catch (e) {
+              // Still journal the share into the group below.
+              this.emit('warning', '[LiveRelay] inbound FleetShare not stored:', e && e.message);
+            }
             // Journal into the group Statechain when we know the group contract.
             try {
               const contractId = (meta && meta.contract) || (object && object.contract);
@@ -12354,6 +13117,9 @@ class StarCitizenService extends EventEmitter {
 
   /**
    * Primary-group overlay payload: members + PeerPresence ships for the HUD.
+   * The map plots the primary group in green, the operator's other groups
+   * (and subgroups of the primary group) in blue, and anyone else only when
+   * their presence carries a low reputation (orange, or red when very low).
    * Local desktop HUD — always returns the roster for the configured primary
    * group (no membership hard-gate). Optional warning when the unlocked
    * identity is not on the roster.
@@ -12420,7 +13186,7 @@ class StarCitizenService extends EventEmitter {
       return null;
     };
 
-    const members = (group.members || []).map((pk) => {
+    const memberRow = (pk) => {
       const p = presenceFor(pk);
       let online = !!(p && p.online);
       if (!online) {
@@ -12451,7 +13217,9 @@ class StarCitizenService extends EventEmitter {
         lastEventAt: (p && p.lastEventAt) || null,
         connected: connected.has(String(pk).toLowerCase())
       };
-    });
+    };
+
+    const members = (group.members || []).map((pk) => memberRow(pk));
     members.sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1;
       const an = String(a.nickname || a.pubkey).toLowerCase();
@@ -12459,6 +13227,57 @@ class StarCitizenService extends EventEmitter {
       return an < bn ? -1 : an > bn ? 1 : 0;
     });
     const owner = groupPresence.isGroupOwner(group, me);
+    const friendly = [];
+    const known = (pk) => {
+      if (!pk) return false;
+      for (const k of friendly) {
+        if (String(k).toLowerCase() === String(pk).toLowerCase()) return true;
+        try { if (pubkeysMatch(k, pk)) return true; } catch (_) { /* ignore */ }
+      }
+      return false;
+    };
+    const remember = (pk) => { if (pk && !known(pk)) friendly.push(pk); };
+    for (const row of members) remember(row.pubkey);
+
+    const memberGroupRows = [];
+    const seenGroups = new Set([group.id]);
+    const takeGroup = (g) => {
+      if (!g || !g.id || seenGroups.has(g.id)) return;
+      seenGroups.add(g.id);
+      for (const pk of g.members || []) {
+        if (known(pk)) continue;
+        remember(pk);
+        memberGroupRows.push(memberRow(pk));
+      }
+    };
+    if (me && typeof this.groupManager.groupsFor === 'function') {
+      for (const g of this.groupManager.groupsFor(me)) takeGroup(g);
+    }
+    // Nested groups under the primary group, for someone actually in it.
+    if ((memberOfPrimary || owner) && typeof this.groupManager.descendantIds === 'function') {
+      for (const id of this.groupManager.descendantIds(group.id)) {
+        takeGroup(this.groupManager.getGroup(id));
+      }
+    }
+
+    const others = [];
+    const seenOther = [];
+    for (const [pk, doc] of Object.entries(this._peerPresenceByPubkey || {})) {
+      if (!doc || doc.reputation == null) continue;
+      if (known(pk)) continue;
+      let duplicate = false;
+      for (const prev of seenOther) {
+        if (String(prev).toLowerCase() === String(pk).toLowerCase()) { duplicate = true; break; }
+        try { if (pubkeysMatch(prev, pk)) { duplicate = true; break; } } catch (_) { /* ignore */ }
+      }
+      if (duplicate) continue;
+      seenOther.push(pk);
+      const row = memberRow(pk);
+      if (!row.online) continue;
+      row.reputation = doc.reputation;
+      others.push(row);
+    }
+
     const memberRoster = Object.create(null);
     for (const row of members) {
       if (row && row.pubkey) memberRoster[row.pubkey] = row;
@@ -12466,14 +13285,20 @@ class StarCitizenService extends EventEmitter {
     const composition = owner
       ? groupPresence.summarizeOnlineMembers(group.members || [], memberRoster)
       : null;
-    let map = null;
-    if (owner && composition) {
-      const system = groupPresence.majoritySystem(composition.members.filter((m) => m.online));
-      map = starmapLayout.layoutSystem(system, {
-        includeHotspots: true,
-        members: composition.members.filter((m) => m.online)
-      });
-    }
+    const contacts = overlayMapContacts.overlayContacts({
+      primary: members.filter((m) => m.online),
+      memberGroups: memberGroupRows.filter((m) => m.online),
+      others
+    });
+    const markOrder = { primary: 0, member: 1, wary: 2, hostile: 3 };
+    contacts.sort((a, b) => (markOrder[a.mark] || 0) - (markOrder[b.mark] || 0));
+    const system = groupPresence.majoritySystem(
+      contacts.length ? contacts : members.filter((m) => m.online)
+    );
+    const map = starmapLayout.layoutSystem(system, {
+      includeHotspots: true,
+      members: contacts
+    });
     return {
       groupId: group.id,
       name: group.name,
@@ -12645,6 +13470,7 @@ class StarCitizenService extends EventEmitter {
           advertiseHost: this._fabricAdvertiseHost || null
         })],
         broadcastPeering: this._broadcastPeering === true,
+        rendezvous: this._rendezvousAddresses(),
         messageLog: this._fabricMessageLog
       });
       this.fabricNetwork.setHandlers(this._fabricIngestHandlers());
@@ -12684,6 +13510,7 @@ class StarCitizenService extends EventEmitter {
     this.fabricNetwork.setAdvertiseHost(this._fabricAdvertiseHost || null);
     this.fabricNetwork.setBroadcastPeering(this._broadcastPeering === true);
     this.fabricNetwork.setPeers(this._fabricPeerAddresses());
+    this.fabricNetwork.setRendezvous(this._rendezvousAddresses());
     if (this.groupManager) {
       this.fabricNetwork.setKnownGroupContracts(this.groupManager.knownContractIds());
     }
@@ -12787,6 +13614,7 @@ class StarCitizenService extends EventEmitter {
       const next = this._identity.pubkey;
       this.fabricNetwork.setIdentity(this._identity);
       this.fabricNetwork.setPeers(this._fabricPeerAddresses());
+      this.fabricNetwork.setRendezvous(this._rendezvousAddresses());
       // Re-key requires a Peer restart; peer-list changes connect in-place.
       if (prev && next && prev !== next) {
         await this.fabricNetwork.restart();
@@ -12831,6 +13659,7 @@ class StarCitizenService extends EventEmitter {
       this.on('mission:event', queue('missionlog'));
       this.on('quantum', queue('quantum'));
       this.on('crimestat', queue('crimestat'));
+      this.on('telemetry:event', queue('telemetry'));
       this.on('player:join', (p) => {
         if (!this._canShareLogs()) return;
         this._uplinkQueue.push({ collection: 'players', data: { name: p.name, timestamp: p.lastSeen } });
@@ -12969,6 +13798,7 @@ class StarCitizenService extends EventEmitter {
       // Star gossip needs at least one hub socket; re-dial seeds if we are lonely.
       if (!(this.fabricNetwork.status().fabricConnected > 0)) {
         this.fabricNetwork.setPeers(this._fabricPeerAddresses());
+        this.fabricNetwork.setRendezvous(this._rendezvousAddresses());
       }
       const channel = record.channel || 'global';
       if (channel === 'global') {
@@ -13055,6 +13885,7 @@ class StarCitizenService extends EventEmitter {
       try {
         if (!(this.fabricNetwork.status().fabricConnected > 0)) {
           this.fabricNetwork.setPeers(this._fabricPeerAddresses());
+          this.fabricNetwork.setRendezvous(this._rendezvousAddresses());
         }
         if (!this.fabricNetwork.ready) {
           throw new Error('Fabric peer not ready — unlock identity and wait for peering');
@@ -13356,7 +14187,8 @@ class StarCitizenService extends EventEmitter {
       expiresInSeconds: opts.expiresInSeconds,
       expiresInDays: opts.expiresInDays
     }));
-    const role = String(opts.role || 'signer').toLowerCase() === 'reader' ? 'reader' : 'signer';
+    const requested = opts.role == null || opts.role === '' ? 'reader' : String(opts.role).toLowerCase();
+    const role = requested === 'signer' ? 'signer' : 'reader';
     let capabilityToken = null;
     try {
       const Contract = require('@fabric/core/types/contract');
@@ -13549,7 +14381,7 @@ class StarCitizenService extends EventEmitter {
       return pm && pm.mode === 'bitcoin' ? pm.settings.rpc : null;
     };
     const hubOn = () => hubBitcoinProxy.isBitcoinEnabled(this.settings);
-    const unavailable = () => Object.assign(new Error('no Bitcoin backend (set payouts.rpc or settings.bitcoin.enable)'), { code: 'BAD_REQUEST' });
+    const unavailable = () => Object.assign(new Error('No Bitcoin wallet is connected to this Fabric node, so payouts are unavailable.'), { code: 'BAD_REQUEST' });
     return {
       scan: (address) => this._groupWalletFunding(address, this.payoutManager),
       rawTransaction: async (txid, { height } = {}) => {
@@ -13946,6 +14778,9 @@ class StarCitizenService extends EventEmitter {
     if (!listenEarly) await this._listenHttp();
     this.state.status = 'STARTED';
     this.state.startedAt = this.state.startedAt || new Date().toISOString();
+    if (this.telemetryManager) {
+      try { this.telemetryManager.start(); } catch (e) { this.emit('error', e); }
+    }
     if (this.missionManager && this.missionManager.officers.size === 0) {
       if (this.missionManager.settings.requireOfficers) {
         console.error('[STAR-CITIZEN] SC_OFFICERS empty — mission officer mutations are denied until an allowlist is set');
@@ -13967,6 +14802,7 @@ class StarCitizenService extends EventEmitter {
       }
       this._historyApplyLive = true;
       this.openLog();
+      this._checkGoonStrings().catch(() => {});
     } else if (this._historyFile()) {
       // Hosted hub or Android node: durable aggregation from peer
       // SCEventBatch / GameStateSnapshot ingest (no Game.log on this device).
@@ -14007,6 +14843,7 @@ class StarCitizenService extends EventEmitter {
     if (this._cosignerTimer) { clearTimeout(this._cosignerTimer); this._cosignerTimer = null; }
     this._flushHistory();
     if (this.snapshotManager) this.snapshotManager.stop();
+    if (this.telemetryManager) this.telemetryManager.stop();
     if (this.marketManager) { try { this.marketManager.stop(); } catch (_) { /* best effort */ } }
     if (this.discordBot) {
       try { await this.discordBot.stop(); } catch (_) { /* ignore */ }

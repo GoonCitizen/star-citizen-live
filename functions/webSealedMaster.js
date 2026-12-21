@@ -8,7 +8,7 @@
  */
 
 const { Buffer } = require('buffer');
-const accountKeys = require('@fabric/core/functions/accountKeys');
+const accountKeys = require('@fabric/core/types/key').Accounts;
 
 const SEAL_SCHEME = 'aes-256-gcm-pbkdf2-sha256';
 const ITERATIONS = 210000;

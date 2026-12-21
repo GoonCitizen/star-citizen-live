@@ -178,7 +178,12 @@ function buildRelaySettings (port) {
       peers: Array.isArray(settings.fabric?.peers) ? settings.fabric.peers : null
     }, settings.fabric || {}),
     // Wallet: ledger mode unless settings/local.js supplies a bitcoind rpc.
-    payouts: Object.assign({ enable: true, ledger: true, network: 'regtest' }, settings.payouts || {}),
+    // SC_PAYOUTS_RPC (http://user:pass@host:port) turns on on-chain escrow.
+    payouts: Object.assign(
+      { enable: true, ledger: true, network: 'regtest' },
+      process.env.SC_PAYOUTS_RPC ? { rpc: process.env.SC_PAYOUTS_RPC } : {},
+      settings.payouts || {}
+    ),
     bitcoin: Object.assign({
       enable: true,
       hub: process.env.SC_BITCOIN_HUB || 'http://127.0.0.1:8080',
@@ -490,7 +495,8 @@ function createWindow (port) {
 }
 
 /**
- * Always-on-top, click-through HUD for the primary group's members + ships.
+ * Always-on-top, click-through HUD for the primary group's members and ships.
+ * The map also plots other groups this player is in, and low-reputation contacts.
  * Positioned top-right of the primary display (Windows-first; works elsewhere).
  */
 function createOverlayWindow (port) {
@@ -980,6 +986,30 @@ function applyIdentityToService () {
       starCitizenService.setLocalSigner(unlockedIdentity
         ? (proposal) => require('./functions/groupChangeProposal').signProposalVote(unlockedIdentity, proposal)
         : null);
+    }
+    if (typeof starCitizenService.setLocalAcceptanceSigner === 'function') {
+      // Mission completion approval: the relay hands over the canonical
+      // acceptance message it built; sign with whichever local key it names.
+      starCitizenService.setLocalAcceptanceSigner((message, pubkey) => {
+        const { pubkeysMatch } = identityLib;
+        const identity = [unlockedIdentity, envPublishingIdentity]
+          .find((id) => id && id.pubkey && pubkeysMatch(id.pubkey, pubkey));
+        if (!identity || typeof message !== 'string' || !message) return null;
+        if (identity === unlockedIdentity) armIdentityAutoLock();
+        return require('./functions/missionAcceptanceSign').signMissionAcceptance(identity, message);
+      });
+    }
+    if (typeof starCitizenService.setLocalPayoutSigner === 'function') {
+      // Mission escrow payout: sign the PSBT with whichever local key is an
+      // escrow key. The relay only names the key; the private key stays here.
+      starCitizenService.setLocalPayoutSigner((psbt, pubkey, network) => {
+        const { pubkeysMatch } = identityLib;
+        const identity = [unlockedIdentity, envPublishingIdentity]
+          .find((id) => id && id.pubkey && pubkeysMatch(id.pubkey, pubkey));
+        if (!identity || typeof psbt !== 'string' || !psbt) return null;
+        if (identity === unlockedIdentity) armIdentityAutoLock();
+        return require('./functions/escrowPayoutPsbt').signPayoutPsbtWithIdentity(identity, psbt, network);
+      });
     }
   }
 }

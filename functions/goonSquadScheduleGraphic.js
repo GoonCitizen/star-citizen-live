@@ -333,7 +333,10 @@ function renderWeekScheduleSvg (opts = {}) {
   const showOrgs = orgs.length > 0;
 
   const margin = 28;
-  const headerH = showOrgs ? 148 : 112;
+  // Day columns start 20px above originY (their DAY label row), so the header
+  // must end that far above the content it holds: the subtitle baseline at
+  // margin + 98, and the org chips (margin + 114, 26 tall) when shown.
+  const headerH = showOrgs ? 172 : 132;
   const footerH = 64;
   const gap = 14;
   const inner = WIDTH - margin * 2;

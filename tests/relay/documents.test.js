@@ -57,7 +57,7 @@ test('GET /documents returns 503 when settings.documents.enable is false', async
     const port = svc.server.address().port;
     const res = await request(port, 'GET', `${BASE}/documents`);
     assert.strictEqual(res.status, 503);
-    assert.match(String(res.body && res.body.error), /documents\.enable/i);
+    assert.match(String(res.body && res.body.error), /Document Exchange\) is turned off/i);
   } finally {
     await svc.stop();
   }
@@ -234,6 +234,19 @@ test('POST /documents/inventory queries Fabric peers and GET lists remote offers
     const allOffers = await request(port, 'GET', `${BASE}/documents/offers`);
     assert.strictEqual(allOffers.status, 200);
     assert.ok((allOffers.body.data.offers || []).length >= 2);
+
+    // Hub's routes and result shape (shared documentoffers State).
+    const hubAll = await request(port, 'GET', `/offers?documentId=${fileId}`);
+    assert.strictEqual(hubAll.status, 200, JSON.stringify(hubAll.body));
+    assert.strictEqual(hubAll.body.type, 'ListDocumentOffersResult');
+    assert.strictEqual(hubAll.body.documentId, fileId);
+    assert.strictEqual(hubAll.body.offers.length, 2);
+    assert.strictEqual(hubAll.body.offers[0].purchasePriceSats, 10);
+    const hubOne = await request(port, 'GET', `/documents/${fileId}/offers`);
+    assert.strictEqual(hubOne.status, 200);
+    assert.deepStrictEqual(hubOne.body, hubAll.body);
+    const stored = svc.registerStore.all(documentOffers.COLLECTION);
+    assert.ok(stored.every((row) => row.id === row.documentId + ':' + row.peerPubkey), 'offers keyed like Hub');
 
     const catalog = svc._documentCatalogPayload();
     const catRow = catalog.documents.find((d) => d.id === fileId);

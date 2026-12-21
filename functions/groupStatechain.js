@@ -281,6 +281,11 @@ function foldGroupState (definition, entries = []) {
           members = _sortMembers(members.concat([pubkey]));
           if (role === 'signer') signers = _sortMembers(signers.concat([pubkey]));
         }
+      } else if (action === 'signer.promote') {
+        const pubkey = String(message.member || '').toLowerCase();
+        if (pubkey && members.some((m) => m.slice(-64) === pubkey.slice(-64))) {
+          signers = _sortMembers(signers.concat([pubkey]));
+        }
       } else if (action === 'member.remove') {
         const pubkey = String(message.member || '').toLowerCase();
         if (pubkey && pubkey !== creator) {

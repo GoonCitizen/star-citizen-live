@@ -54,6 +54,7 @@ const StarMap = require('../components/StarMap');
 const GroupComposition = require('../components/GroupComposition');
 const Fleet = require('../components/Fleet');
 const Settings = require('../components/Settings');
+const NodeSetup = require('../components/NodeSetup');
 const Wallet = require('../components/Wallet');
 const WalletConstruct = require('../components/WalletConstruct');
 const DataSyncStatus = require('../components/DataSyncStatus');
@@ -87,6 +88,24 @@ async function main () {
         }
       },
       {
+        // @fabric/core lazily requires Node-only modules from browser-reachable
+        // types (bech32 → services/lightning → machine → worker_threads;
+        // documentBook → cli → blessed). The dashboard never takes those
+        // paths, but esbuild follows every require(), and the jspm
+        // worker_threads polyfill uses top-level await (illegal in iife).
+        name: 'node-only-stubs',
+        setup (build) {
+          build.onResolve({ filter: /^(node:)?worker_threads$|^blessed$|^term\.js$|^pty\.js$/ }, (args) => ({
+            path: args.path,
+            namespace: 'node-only-stub'
+          }));
+          build.onLoad({ filter: /.*/, namespace: 'node-only-stub' }, () => ({
+            contents: 'module.exports = {};',
+            loader: 'js'
+          }));
+        }
+      },
+      {
         // polyfill-node leaves crypto as {} unless polyfills.crypto is true
         name: 'browser-crypto',
         setup (build) {
@@ -115,6 +134,7 @@ async function main () {
 <style>
 ${Dashboard.CSS}
 ${Onboarding.CSS}
+${NodeSetup.CSS}
 ${Identity.CSS}
 ${Account.CSS || ''}
 ${PubkeyEmoji.CSS || ''}

@@ -30,7 +30,7 @@ const {
   createPassportHttp,
   bearerToken
 } = require('@fabric/http/functions/passportHttp');
-const { normalizeOrigin } = require('@fabric/core/functions/passport');
+const { normalizeOrigin } = require('@fabric/core/types/passport');
 const { fabricIdentityNetwork, accountFromIdentity } = require('./identity');
 
 /** `@fabric/http` peer sessions, when the installed version has them. */

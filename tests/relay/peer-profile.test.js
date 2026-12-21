@@ -109,7 +109,7 @@ test('POST /peers accepts pubkey@host:port dial pins', async () => {
   }
 });
 
-test('broadcastPeering setting gates announce; POST /peers/announce needs advertise host', async () => {
+test('broadcastPeering setting gates announce; POST /peers/announce needs a rendezvous or advertise host', async () => {
   const dir = tmpDir('sc-announce-');
   const id = createIdentity();
   const svc = new LiveRelay({
@@ -132,7 +132,8 @@ test('broadcastPeering setting gates announce; POST /peers/announce needs advert
 
     const announceNoHost = await request(port, 'POST', '/peers/announce');
     assert.strictEqual(announceNoHost.status, 400);
-    assert.match(announceNoHost.body.error || '', /fabricAdvertiseHost/i);
+    // peers: [] leaves no rendezvous node, and there is no advertise host yet.
+    assert.match(announceNoHost.body.error || '', /rendezvous/i);
 
     await request(port, 'PUT', '/settings/fabricAdvertiseHost', { value: 'public.example' });
     const after = await request(port, 'GET', '/settings');

@@ -14,7 +14,7 @@
  * and derivation password, or keeps its own seed and is linked as a signer.
  */
 
-const accountKeys = require('@fabric/core/functions/accountKeys');
+const accountKeys = require('@fabric/core/types/key').Accounts;
 const { accountFromIdentity, fabricIdentityNetwork, restoreIdentity } = require('./identity');
 
 /**

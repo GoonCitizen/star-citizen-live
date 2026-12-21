@@ -14,10 +14,10 @@
  * another group.
  */
 
-const accountKeys = require('@fabric/core/functions/accountKeys');
-const signingTags = require('@fabric/core/functions/signingTags');
+const accountKeys = require('@fabric/core/types/key').Accounts;
+const signingTags = require('@fabric/core/types/key').TAGS;
 const Key = require('@fabric/core/types/key');
-const { pubkeyXOnly } = require('@fabric/core/functions/pubkey');
+const { pubkeyXOnly } = require('@fabric/core/types/key');
 
 const COMPRESSED = /^0[23][0-9a-f]{64}$/;
 

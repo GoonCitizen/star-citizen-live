@@ -25,6 +25,9 @@ const CollectionRecord = require('../components/CollectionRecord');
 const FilePage = require('../components/FilePage');
 const LocationPage = require('../components/LocationPage');
 const WalletConstruct = require('../components/WalletConstruct');
+const { warnBrowserConsole } = require('../functions/consoleDangerWarning');
+
+warnBrowserConsole();
 
 function renderDashboard (el) {
   const groupKey = GroupPage.pathKeyFromLocation();

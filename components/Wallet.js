@@ -109,7 +109,7 @@ class Wallet extends React.Component {
             : (this.state.loading ? 'loading…' : 'wallet unavailable'),
           w && w.mode === 'ledger'
             ? React.createElement('div', { style: { color: 'var(--muted)', fontSize: 12, marginTop: 8, lineHeight: 1.6 } },
-              'Ledger mode: obligations are recorded and auditable; connect a bitcoind RPC (settings/local.js → payouts.rpc) for on-chain regtest/signet escrow addresses.')
+              'Ledger mode: mission rewards are recorded and auditable but not held on-chain. Connect a regtest or signet Bitcoin Core node to this Fabric node to escrow rewards and pay them out here.')
             : null
         )
       ),

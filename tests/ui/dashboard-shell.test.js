@@ -42,7 +42,7 @@ describe('Dashboard shell UI', () => {
     assert.match(Dashboard.CSS, /\.ctrl\{[^}]*flex-wrap:wrap/);
     assert.match(Dashboard.CSS, /\.header-nav \.row\.tabs\{[^}]*min-width:0/);
     assert.match(Dashboard.CSS, /\.gear\{/);
-    assert.match(Dashboard.CSS, /\.qrscan\{/);
+    assert.match(Dashboard.CSS, /\.appmenu\{/);
     assert.match(Dashboard.CSS, /\.syncstat\{/);
   });
 
@@ -127,8 +127,12 @@ describe('Dashboard shell UI', () => {
     assert.match(textOf(mineStrip), /missions\s+2/);
     const mineKpis = findByClass(dash.render(), 'kpis')[0];
     assert.match(textOf(mineKpis), /Missions done\s+2/);
-    assert.match(textOf(dash.render()), /Share with mesh/);
-    assert.match(textOf(dash.render()), /Always accumulated locally/);
+    // Log sharing is one toggle in the Home toolbar (explanation in its tooltip).
+    const shareBtn = findByClass(dash.render(), 'home-share-btn')[0];
+    assert.ok(shareBtn, 'share toggle present');
+    assert.match(textOf(shareBtn), /Share with mesh/);
+    assert.match(shareBtn.props.title, /always kept locally/);
+    assert.strictEqual(findByClass(findByClass(dash.render(), 'home-tools')[0], 'home-share-btn').length, 1);
 
     dash.state.homeFiltersOpen = true;
     const fly = textOf(dash.render());

@@ -16,7 +16,7 @@ const {
   verifyContractStateTip: verifyContractStateTipCore,
   mergeTipSignatures,
   tipDigestHex
-} = require('@fabric/core/functions/contractStateSigning');
+} = require('@fabric/core/types/contract').stateSigning;
 const { keyFromIdentity } = require('./identity');
 const Group = require('../types/Group');
 

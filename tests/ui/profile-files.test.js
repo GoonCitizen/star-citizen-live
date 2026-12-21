@@ -4,6 +4,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 
 require('../helpers/installReactStub');
+const { settingsText } = require('../helpers/settingsText');
 const { textOf } = require('../helpers/reactTree');
 const Identity = require('../../components/Identity');
 const ProfilePage = require('../../components/ProfilePage');
@@ -119,7 +120,7 @@ describe('profile files UI', () => {
   it('points Settings at the per-file pin', () => {
     const settings = new Settings({});
     settings.state.loading = false;
-    const text = textOf(settings.render());
+    const text = settingsText(settings);
     assert.match(text, /Files on your profile/);
     assert.match(text, /Pin to profile/);
   });

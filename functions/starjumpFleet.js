@@ -652,6 +652,7 @@ function buildFleetShareObject (fleet, opts = {}) {
     ownerPubkey: summary.ownerPubkey,
     sharedAt: new Date().toISOString()
   };
+  if (fleet.source === 'custom') object.source = 'custom';
   if (opts.includeExport !== false && fleet.export) {
     object.export = sanitizeExport(fleet.export);
   }
@@ -682,7 +683,8 @@ function fleetFromShareObject (object, sourcePubkey = null) {
     });
   }
   const ships = normalizeShips(object.ships || []);
-  if (!ships.length) {
+  // A custom fleet starts empty (Create fleet on a group page) and gets ships later.
+  if (!ships.length && object.source !== 'custom') {
     const err = new Error('FleetShare has no ships');
     err.code = 'EMPTY_FLEET';
     throw err;

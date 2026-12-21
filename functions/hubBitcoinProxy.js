@@ -6,7 +6,7 @@
  */
 
 const crypto = require('crypto');
-const accountKeys = require('@fabric/core/functions/accountKeys');
+const accountKeys = require('@fabric/core/types/key').Accounts;
 const { resolveHubAdminToken } = require('./hubAdminToken');
 
 const DEFAULT_HUB = 'http://127.0.0.1:8080';

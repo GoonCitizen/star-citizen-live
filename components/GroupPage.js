@@ -340,7 +340,7 @@ class GroupPage extends React.Component {
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       const data = Object.assign({ visibility: g.visibility }, json.data || {});
       const url = shareClipboardText(data);
-      if (!url) throw new Error('no protocolUrl');
+      if (!url) throw new Error('This Fabric node did not return a share code. Try Share again.');
       const page = this.shareUrl();
       try {
         await navigator.clipboard.writeText(url);

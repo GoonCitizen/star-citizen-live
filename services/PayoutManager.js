@@ -27,8 +27,16 @@
  */
 
 const EventEmitter = require('events');
+const { bitcoinRpcClient } = require('../functions/bitcoinRpcClient');
+const {
+  preparePayoutPsbt,
+  combinePayoutPsbts,
+  finalizePayoutPsbt
+} = require('../functions/escrowPayoutPsbt');
 
 const SATS_PER_BTC = 100000000;
+/** Below this a change output is not worth creating; it goes to the payee. */
+const DUST_SATS = 546;
 const PUBKEY_RE = /^0[23][0-9a-f]{64}$/;
 
 class PayoutManager extends EventEmitter {
@@ -40,6 +48,9 @@ class PayoutManager extends EventEmitter {
       rpc: null,               // async (method, params) => result
       feeSats: 500
     }, settings);
+
+    // A URL / { url, cookieFile } config becomes a JSON-RPC client.
+    this.settings.rpc = bitcoinRpcClient(this.settings.rpc);
 
     if (this.settings.network === 'mainnet' && !this.settings.allowMainnet) {
       throw new Error('mainnet escrow is disabled until the flow is proven (set allowMainnet to override)');
@@ -62,6 +73,7 @@ class PayoutManager extends EventEmitter {
       const escrow = mission.escrow;
       if (!escrow) return;
       escrow.status = 'payable';
+      escrow.missionId = escrow.missionId || mission.id;
       escrow.claimId = claim.id;
       escrow.unlockedAt = validation.validatedAt;
       const groupId = claim && claim.completionGroupId ? String(claim.completionGroupId) : null;
@@ -83,7 +95,7 @@ class PayoutManager extends EventEmitter {
       } else {
         escrow.payeeKind = 'individual';
         escrow.payee = claim.claimantId;
-        escrow.payeeAddress = escrow.payeeAddress || null;
+        escrow.payeeAddress = (claim && claim.payoutAddress) || escrow.payeeAddress || null;
         escrow.completionGroupId = null;
       }
       missionManager.store.put('missions', mission.id, mission);
@@ -110,6 +122,7 @@ class PayoutManager extends EventEmitter {
     }
     const sats = Number(amountSats != null ? amountSats : mission.reward) || 0;
     const base = {
+      missionId: mission.id || null,
       network: this.settings.network,
       mode: this.mode,
       amountSats: sats,
@@ -200,15 +213,67 @@ class PayoutManager extends EventEmitter {
     const { utxos, totalSats } = await this.checkFunding(escrow);
     if (!utxos.length) throw new Error('escrow address has no UTXOs');
     const fee = this.settings.feeSats || 500;
-    const payoutSats = totalSats - fee;
+    // Missions with the same authorities share one escrow address, so pay
+    // only this mission's amount and return the rest to the escrow.
+    const owed = Number(escrow.amountSats) > 0 ? Number(escrow.amountSats) : totalSats;
+    let payoutSats = Math.min(owed, totalSats - fee);
+    let changeSats = totalSats - fee - payoutSats;
+    if (changeSats > 0 && changeSats < DUST_SATS) {
+      payoutSats += changeSats;
+      changeSats = 0;
+    }
     if (payoutSats <= 0) throw new Error('escrow balance does not cover the fee');
 
     const inputs = utxos.map((u) => ({ txid: u.txid, vout: u.vout }));
     const outputs = [{ [dest]: payoutSats / SATS_PER_BTC }];
-    const psbt = await this.settings.rpc('createpsbt', [inputs, outputs]);
+    if (changeSats > 0) outputs.push({ [escrow.address]: changeSats / SATS_PER_BTC });
+    const bare = await this.settings.rpc('createpsbt', [inputs, outputs]);
+    // Add witnessUtxo + witnessScript so authority keys can sign in place.
+    const psbt = escrow.redeemScript
+      ? preparePayoutPsbt({ psbt: bare, utxos, redeemScript: escrow.redeemScript, network: escrow.network || this.settings.network })
+      : bare;
     escrow.payoutPsbt = psbt;
     escrow.payoutAddress = dest;
-    return { psbt, inputSats: totalSats, payoutSats, toAddress: dest, redeemScript: escrow.redeemScript, payeeKind: escrow.payeeKind || 'individual' };
+    return { psbt, inputSats: totalSats, payoutSats, changeSats, toAddress: dest, redeemScript: escrow.redeemScript, payeeKind: escrow.payeeKind || 'individual' };
+  }
+
+  /**
+   * Add authority signatures to the payout PSBT and broadcast it once the
+   * escrow threshold is met.
+   * @param {Object} escrow Payable escrow with a built `payoutPsbt`.
+   * @param {Object} [opts]
+   * @param {Function} [opts.signer] `(psbtBase64, pubkey) => { psbt }|null` — signs
+   *   with a local authority key (keys never reach this service).
+   * @param {string} [opts.psbt] A copy signed elsewhere, merged in.
+   * @returns {Promise<Object>} `{ psbt, signatures, threshold, signedBy, txid }`
+   */
+  async signPayout (escrow, opts = {}) {
+    if (this.mode === 'ledger') throw new Error('ledger mode has no on-chain payout');
+    if (!escrow || escrow.status !== 'payable') {
+      throw new Error(`escrow is ${escrow && escrow.status}, not payable`);
+    }
+    if (!escrow.payoutPsbt) throw new Error('build the payout first');
+    const network = escrow.network || this.settings.network;
+    let psbt = escrow.payoutPsbt;
+    if (opts.psbt) psbt = combinePayoutPsbts(psbt, opts.psbt, network);
+    const signedBy = [];
+    if (typeof opts.signer === 'function') {
+      for (const key of escrow.keys || []) {
+        const out = await opts.signer(psbt, key);
+        if (out && out.psbt && out.signed) {
+          psbt = out.psbt;
+          signedBy.push(key);
+        }
+      }
+    }
+    escrow.payoutPsbt = psbt;
+    const threshold = escrow.threshold || 1;
+    const done = finalizePayoutPsbt(psbt, threshold, network);
+    if (!done.complete) {
+      return { psbt, signatures: done.signatures, threshold, signedBy, txid: null };
+    }
+    const { txid } = await this.broadcastPayout(escrow, done.txHex);
+    return { psbt, signatures: done.signatures, threshold, signedBy, txid };
   }
 
   /**

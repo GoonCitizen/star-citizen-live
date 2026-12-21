@@ -161,6 +161,46 @@ describe('Groups join flow UI', () => {
     assert.ok(share >= 1);
   });
 
+  it('group header puts Share / Invite next to settings', () => {
+    const page = new Groups({ identityPubkey: ME });
+    page.state.loading = false;
+    page.state.pubkey = ME;
+    page.state.groups = [sampleGroup()];
+    page.state.selectedId = 'group-1';
+    let shared = null;
+    page.share = (g) => { shared = g.id; };
+    const head = findByClass(page.render(), 'gp-head-share');
+    assert.strictEqual(head.length, 1);
+    assert.ok(textOf(head[0]).includes('Invite'));
+    head[0].props.onClick();
+    assert.strictEqual(shared, 'group-1');
+    page.state.groups = [sampleGroup({ visibility: 'public' })];
+    assert.ok(textOf(findByClass(page.render(), 'gp-head-share')[0]).includes('Share'));
+  });
+
+  it('share panel shows the invite under the group header', () => {
+    const page = new Groups({ identityPubkey: ME });
+    page.state.loading = false;
+    page.state.pubkey = ME;
+    page.state.groups = [sampleGroup()];
+    page.state.selectedId = 'group-1';
+    page.state.lastShare = { kind: 'FederationContractInvite', visibility: 'private', protocolUrl: 'fabric:invite-test' };
+    const tree = page.render();
+    const panel = findByClass(tree, 'gp-share');
+    assert.strictEqual(panel.length, 1);
+    assert.ok(textOf(panel[0]).includes('Invite copied'));
+    assert.ok(textOf(panel[0]).includes('Copy invite again'));
+  });
+
+  it('non-members do not see the header Share button', () => {
+    const page = new Groups({ identityPubkey: ME });
+    page.state.loading = false;
+    page.state.pubkey = ME;
+    page.state.groups = [sampleGroup({ creator: '03' + 'cd'.repeat(32), members: ['03' + 'cd'.repeat(32)] })];
+    page.state.selectedId = 'group-1';
+    assert.strictEqual(findByClass(page.render(), 'gp-head-share').length, 0);
+  });
+
   it('paste modal asks to import a group share', () => {
     const modal = new GroupOfferModal({ pasteOpen: true });
     const tree = modal.render();

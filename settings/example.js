@@ -61,6 +61,19 @@ module.exports = {
     adminTokenFile: process.env.FABRIC_HUB_ADMIN_TOKEN_FILE || null
   },
 
+  // Mission reward escrow. Without an rpc, rewards are ledger records only.
+  // With a regtest / signet bitcoind, a mission's reward is escrowed in a
+  // k-of-n P2WSH address over its authorities' keys and paid out from the
+  // mission page (the desktop signs with the unlocked authority identity).
+  // rpc: 'http://user:password@127.0.0.1:18443' (or env SC_PAYOUTS_RPC), or
+  //      { url: 'http://127.0.0.1:18443', cookieFile: '~/.bitcoin/regtest/.cookie' }.
+  payouts: {
+    enable: true,
+    ledger: true,
+    network: 'regtest',
+    rpc: process.env.SC_PAYOUTS_RPC || null
+  },
+
   // Files tab — this node's local document catalog (not hub.fabric.pub).
   // Off by default; set enable: true in settings/local.js (Advanced mode) to
   // browse / create / publish. Chat 📎 attach always writes here.

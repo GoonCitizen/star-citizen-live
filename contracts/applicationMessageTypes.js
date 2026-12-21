@@ -10,7 +10,7 @@
 
 let core;
 try {
-  core = require('@fabric/core/functions/applicationNamespaces');
+  core = require('@fabric/core/types/contract').namespaces;
 } catch (_) {
   core = {
     OUTER: Object.freeze({
@@ -59,6 +59,9 @@ const APP_CONTRACT_BODY_TYPES = Object.freeze({
    */
   MissionClaim: 'MissionClaim',
   MissionClaimDecision: 'MissionClaimDecision',
+  /** Join request on a peer's mission, and the creator's accept / reject. */
+  MissionApplication: 'MissionApplication',
+  MissionApplicationDecision: 'MissionApplicationDecision',
   SCEventBatch: 'SCEventBatch',
   GameStateSnapshot: 'GameStateSnapshot',
   GroupShare: 'GroupShare',

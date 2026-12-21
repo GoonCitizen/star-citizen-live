@@ -8,6 +8,7 @@ const {
   hubRpcBase,
   playnetPeers,
   productionPlaynetTarget,
+  playnetRegistryProblems,
   mintOperatorAdminToken,
   resolveAcceptAdminToken,
   listAcceptAdminTokenCandidates,
@@ -168,6 +169,24 @@ test('playnetDeploy.extractHubPubkey reads compressed and x-only forms', () => {
     'cd'.repeat(32)
   );
   assert.equal(extractHubPubkey({ id: 'not-a-key' }), null);
+});
+
+test('playnetDeploy.playnetRegistryProblems rejects one key or two chains', () => {
+  const fabric = {
+    name: 'hub.fabric.pub',
+    pubkey: '03' + 'ab'.repeat(32),
+    federationPubkey: '02' + 'cd'.repeat(32),
+    block1: '11'.repeat(32)
+  };
+  const goon = Object.assign({}, fabric, { name: 'hub.goon.vc', block1: '22'.repeat(32) });
+  const problems = playnetRegistryProblems([fabric, goon]);
+  assert.ok(problems.some((p) => /share one Hub key/.test(p)));
+  assert.ok(problems.some((p) => /share one federation key/.test(p)));
+  assert.ok(problems.some((p) => /separate chains/.test(p)));
+  assert.deepEqual(playnetRegistryProblems([
+    fabric,
+    { name: 'relay.goon.vc', pubkey: '03' + 'ef'.repeat(32), block1: fabric.block1 }
+  ]), []);
 });
 
 test('playnetDeploy.productionPlaynetTarget defaults to public hub + relay', () => {

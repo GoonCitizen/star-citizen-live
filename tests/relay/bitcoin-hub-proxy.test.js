@@ -94,7 +94,7 @@ test('bitcoin.enable false → /bitcoin/* returns 503', async () => {
   try {
     const res = await request(port, 'GET', `${BASE}/bitcoin/status`);
     assert.strictEqual(res.status, 503);
-    assert.match(String(res.body.error || ''), /disabled/i);
+    assert.match(String(res.body.error || ''), /turned off/i);
   } finally {
     await svc.stop();
   }

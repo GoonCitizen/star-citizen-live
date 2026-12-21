@@ -6,7 +6,7 @@ const http = require('http');
 
 const LiveRelay = require('../../services/LiveRelay');
 const { createIdentity, keyFromIdentity } = require('../../functions/identity');
-const { FEDERATION_WITNESS } = require('@fabric/core/functions/signingTags');
+const { FEDERATION_WITNESS } = require('@fabric/core/types/key').TAGS;
 
 const BASE = '/services/star-citizen';
 

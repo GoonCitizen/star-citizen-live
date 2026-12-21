@@ -235,7 +235,7 @@ async function publishArtifact (artifact, opts = {}) {
   if (opts.pinToProfile === true || opts.pin === true) payload.pinToProfile = true;
   const res = await jsonRequest(host, 'POST', DOCUMENTS_PATH, payload);
   if (res.status === 503) {
-    const err = new Error('Document Exchange disabled (settings.documents.enable) — set enable: true and restart the local node');
+    const err = new Error('File sharing (Document Exchange) is turned off on this Fabric node. Turn it on and restart GoonCitizen.');
     err.status = 503;
     err.response = res.body;
     throw err;

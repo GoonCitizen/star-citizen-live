@@ -1,6 +1,6 @@
 'use strict';
 
-// Player identity helpers on `@fabric/core/functions/accountKeys`.
+// Player identity helpers on `@fabric/core` `Key.Accounts`.
 //
 // One seed per install. The seed phrase and the BIP39 passphrase (the
 // derivation password) make the master xprv; the lock password seals it.
@@ -16,7 +16,7 @@
 
 const crypto = require('crypto');
 const Key = require('@fabric/core/types/key');
-const accountKeys = require('@fabric/core/functions/accountKeys');
+const accountKeys = require('@fabric/core/types/key').Accounts;
 const fabricPubkey = require('@fabric/http/functions/fabricPubkey');
 const { ENVELOPE: ENVELOPE_TAG } = require('./signingTags');
 const { fromSeed: bip32FromSeed } = require('@fabric/core/functions/bip32');

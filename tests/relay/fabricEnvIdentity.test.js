@@ -71,9 +71,9 @@ test('env FABRIC_SEED wins over local operator identity file', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('core pin exports fabricHomeEnv / fabricKeyMaterial', () => {
-  const home = require('@fabric/core/functions/fabricHomeEnv');
-  const material = require('@fabric/core/functions/fabricKeyMaterial');
+test('core pin exports Environment home env / fabricKeyMaterial', () => {
+  const home = require('@fabric/core/types/environment');
+  const material = require('@fabric/core/types/key').Material;
   assert.strictEqual(typeof home.loadFabricHomeEnv, 'function');
   assert.strictEqual(typeof material.parseRawSeedHex, 'function');
   assert.strictEqual(typeof material.keySettingsFromEnv, 'function');

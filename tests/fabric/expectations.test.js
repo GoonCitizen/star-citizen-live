@@ -24,7 +24,7 @@ const gcNamespaces = require('../../contracts/applicationMessageTypes');
 const gcSidechain = require('../../functions/contractSidechain');
 const { pubkeyXOnly, pubkeysMatch, createIdentity, accountFromIdentity } = require('../../functions/identity');
 const gcLogin = require('../../functions/fabricLoginClient');
-const passport = require('@fabric/core/functions/passport');
+const passport = require('@fabric/core/types/passport');
 const ChatManager = require('../../services/ChatManager');
 const FabricNetwork = require('../../services/FabricNetwork');
 

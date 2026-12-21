@@ -28,10 +28,16 @@ function tryCore (name) {
   }
 }
 
-const fabricKeyMaterial = tryCore('@fabric/core/functions/fabricKeyMaterial');
-const fabricOperatorIdentity = tryCore('@fabric/core/functions/fabricOperatorIdentity');
-const fabricHomeEnv = tryCore('@fabric/core/functions/fabricHomeEnv');
-const fabricWalletIdentity = tryCore('@fabric/core/functions/fabricWalletIdentity');
+const coreKey = tryCore('@fabric/core/types/key');
+const fabricKeyMaterial = coreKey && coreKey.Material;
+const fabricOperatorIdentity = coreKey && coreKey.Operator;
+const coreEnvironment = tryCore('@fabric/core/types/environment');
+const fabricHomeEnv = coreEnvironment && typeof coreEnvironment.loadFabricHomeEnv === 'function'
+  ? coreEnvironment
+  : null;
+const fabricWalletIdentity = coreKey && typeof coreKey.loadIdentityFromWalletFile === 'function'
+  ? coreKey
+  : null;
 
 /**
  * Load KEY=VALUE lines from a `.env` file into `env` without overriding

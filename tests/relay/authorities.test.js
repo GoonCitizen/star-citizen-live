@@ -5,7 +5,7 @@ const assert = require('node:assert');
 
 const MissionManager = require('../../services/MissionManager');
 const { createIdentity, keyFromIdentity } = require('../../functions/identity');
-const { FEDERATION_WITNESS } = require('@fabric/core/functions/signingTags');
+const { FEDERATION_WITNESS } = require('@fabric/core/types/key').TAGS;
 
 function sign (identity, message) {
   return keyFromIdentity(identity).signSchnorr(Buffer.from(message), FEDERATION_WITNESS).toString('hex');

@@ -7,6 +7,21 @@ All notable changes to this project will be documented in this file.
 > most of which was removed in the fabric-free rebuild — treat them as historical.
 
 ## [Unreleased] — Fabric-free rebuild (`feature/fabric-free-m1`)
+### Fixed
+- **Two-player missions and payouts across nodes:** a group's Share invite (open,
+  no invitee) now admits the player who accepts it on the inviter's node too;
+  members open private group pages and see DMs without a session on desktop;
+  mission applications and their accept / reject travel the mesh
+  (`MissionApplication`, `MissionApplicationDecision`), so a pilot on another
+  node can be accepted and claim; an empty fleet made on a group page reaches
+  members.
+- **Escrow payouts:** the claimant can give a payout address with the
+  completion; **Pay out** signs the escrow PSBT with the unlocked authority
+  identity (desktop main process) and broadcasts at threshold, or returns the
+  partly signed PSBT for the other authorities. A payout spends only the
+  mission's amount; any surplus on the shared escrow address returns to it.
+  `payouts.rpc` (or `SC_PAYOUTS_RPC`) accepts a bitcoind URL or cookie file.
+
 ### Changed
 - **Linked signers (D-022, supersedes D-013):** linking Passport, a Hub, or
   another GoonCitizen is now delegation — signed Fabric frames (link offer,

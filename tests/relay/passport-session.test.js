@@ -9,7 +9,7 @@ const http = require('http');
 
 const LiveRelay = require('../../services/LiveRelay');
 const { createIdentity, accountFromIdentity } = require('../../functions/identity');
-const { readChallenge, signAssertion } = require('@fabric/core/functions/passport');
+const { readChallenge, signAssertion } = require('@fabric/core/types/passport');
 const { relayPinnedOrigins } = require('../../functions/liveRelayPassport');
 const { passportLogin } = require('../helpers/passportLogin');
 

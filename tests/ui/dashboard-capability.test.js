@@ -63,6 +63,7 @@ describe('Dashboard capability chrome', () => {
     if (global.window) global.window.electronAPI = undefined;
     try {
       assert.equal(dash.isPublicVisitor(), false);
+      dash.state.showAppMenu = true;
       const tree = dash.render();
       const importBtns = collect(tree, (n) => n && n.props && n.props['data-testid'] === 'gc-import-btn');
       assert.equal(importBtns.length, 1);

@@ -2,14 +2,14 @@
 
 /**
  * `fabric:` shares for GoonCitizen Groups and missions: one signed AMP frame,
- * written and read with `@fabric/core` `functions/fabricUri` (base64url).
+ * written and read with `Message.encodeFabricUri` / `decodeFabricUri` (base64url).
  * Primary body: CONTRACT_MESSAGE / GroupShare / kind GroupOffer (embeds genesis).
  * Also classifies FederationContractInvite, group CONTRACT_PUBLISH, and
  * MissionBroadcast.
  */
 
 const crypto = require('crypto');
-const { encodeFabricUri, decodeFabricUri } = require('@fabric/core/functions/fabricUri');
+const { encodeFabricUri, decodeFabricUri } = require('@fabric/core/types/message');
 const {
   isGroupContractDefinition,
   groupContractId

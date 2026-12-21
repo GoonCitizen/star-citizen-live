@@ -6,8 +6,8 @@
  * heads from `@fabric/core/functions/sidechainState` (no local twin).
  */
 
-const core = require('@fabric/core/functions/contractSidechainLocal');
-const Statechain = require('@fabric/core/functions/sidechainState');
+const core = require('@fabric/core/types/contract').sidechain.local;
+const Statechain = require('@fabric/core/types/chain').sidechain;
 
 module.exports = Object.assign({}, core, {
   storePathsForContract: core.storePathsForLocalContract,

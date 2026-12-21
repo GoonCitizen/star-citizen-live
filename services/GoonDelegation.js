@@ -23,7 +23,7 @@
 const EventEmitter = require('events');
 const Delegation = require('@fabric/core/types/delegation');
 const delegation = require('@fabric/core/types/delegation');
-const { encodeFabricUri } = require('@fabric/core/functions/fabricUri');
+const { encodeFabricUri } = require('@fabric/core/types/message');
 const { createFabricDelegate } = require('@fabric/http/functions/fabricDelegate');
 const client = require('@fabric/http/functions/fabricDelegationClient');
 const { isAllowedFabricHub, normalizeHubOrigin } = require('@fabric/http/functions/fabricHubAllowlist');

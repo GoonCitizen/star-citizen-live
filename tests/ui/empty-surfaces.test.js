@@ -4,6 +4,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 
 require('../helpers/installReactStub');
+const { settingsText } = require('../helpers/settingsText');
 const { textOf, findByClass } = require('../helpers/reactTree');
 const Notifications = require('../../components/Notifications');
 const Fleet = require('../../components/Fleet');
@@ -106,13 +107,47 @@ describe('Settings overlay chrome', () => {
   it('opens with Privacy, Desktop notifications, and Advanced mode', () => {
     const page = new Settings({ onClose () {} });
     page.state.loading = false;
-    const text = textOf(page.render());
+    const text = settingsText(page);
     assert.match(text, /Settings/);
     assert.match(text, /Privacy/);
     assert.match(text, /Desktop notifications/);
     assert.match(text, /Advanced mode/);
     assert.match(text, /game logs private/);
     assert.match(text, /Enable advanced mode/);
+  });
+
+  it('splits the overlay into a section menu and shows one section at a time', () => {
+    const page = new Settings({ onClose () {} });
+    page.state.loading = false;
+    const tree = page.render();
+    const items = findByClass(tree, 'st-nav-item');
+    assert.deepStrictEqual(items.map((n) => textOf(n)),
+      ['General', 'Privacy', 'Notifications', 'Voice', 'Game & overlay', 'Discord', 'Network', 'About']);
+    assert.deepStrictEqual(findByClass(tree, 'on').map((n) => textOf(n)), ['General']);
+    const general = textOf(findByClass(tree, 'st-content')[0]);
+    assert.match(general, /Offline Mode/);
+    assert.match(general, /Advanced mode/);
+    assert.doesNotMatch(general, /Desktop notifications/);
+    assert.doesNotMatch(general, /Discord bot/);
+
+    const setState = (patch) => Object.assign(page.state, patch);
+    page.setState = setState;
+    items.find((n) => textOf(n) === 'Discord').props.onClick();
+    const discord = textOf(findByClass(page.render(), 'st-content')[0]);
+    assert.match(discord, /Discord bot/);
+    assert.doesNotMatch(discord, /Offline Mode/);
+
+    const opened = new Settings({ onClose () {}, section: 'about' });
+    opened.state.loading = false;
+    assert.match(textOf(findByClass(opened.render(), 'st-content')[0]), /Runtime/);
+  });
+
+  it('settings menu drops sections that Offline Mode empties', () => {
+    const page = new Settings({ onClose () {} });
+    page.state.loading = false;
+    page.state.offlineMode = true;
+    const labels = findByClass(page.render(), 'st-nav-item').map((n) => textOf(n));
+    assert.deepStrictEqual(labels, ['General', 'Game & overlay', 'About']);
   });
 
   it('embedded network variant shows Fabric Network without overlay chrome', () => {

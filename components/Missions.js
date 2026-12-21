@@ -10,9 +10,11 @@
  *     → APPROVE ONE claim (k-of-n Schnorr) → other pending claims superseded
  *     → escrow flips payable → payout PSBT (claimant address or group wallet)
  *
- * Approval signatures come from the desktop identity (BIP340 via
- * `identity.signMessage`); the coins unlock only when the mission's
- * authority threshold is met — the server never holds keys.
+ * Approval signatures come from the desktop identity: the relay builds the
+ * canonical acceptance message and the Electron shell signs it (BIP340) with
+ * the local authority key (`LiveRelay#setLocalAcceptanceSigner`). The coins
+ * unlock only when the mission's authority threshold is met; the relay
+ * process never holds keys.
  */
 
 const React = require('react');
@@ -70,9 +72,6 @@ const CSS = `
 
 const SATS = (n) => Number(n || 0).toLocaleString() + ' sats';
 
-function bridge () {
-  return (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.identity) || null;
-}
 
 class Missions extends React.Component {
   constructor (props) {
@@ -100,6 +99,7 @@ class Missions extends React.Component {
       // claim form keyed by mission id
       claimGroup: {},
       claimNote: {},
+      claimPayout: {},
       claimOpen: {},
       reviewNote: {},
       // Hide cancelled register rows by default — clutter from probes / abandoned drafts.
@@ -192,20 +192,10 @@ class Missions extends React.Component {
   /** Approve completion: sign the canonical acceptance message (BIP340). */
   approve (mission, claim) {
     return this.act(async () => {
-      const b = bridge();
-      if (!b || !b.signMessage) throw new Error('Approval needs the desktop app (identity signing)');
-      const message = JSON.stringify({
-        action: 'mission.accept',
-        missionId: mission.id,
-        claimId: claim.id,
-        claimantId: claim.claimantId,
-        completionGroupId: claim.completionGroupId || null
-      });
-      const signed = await b.signMessage(message);
-      if (signed.error) throw new Error(signed.error);
+      // The relay signs the canonical acceptance message with the local
+      // authority key (desktop); hosted relays still need signatures here.
       await this.post(`/claims/${claim.id}/validate`, {
         decision: 'approve',
-        signatures: { [signed.pubkey]: signed.signature },
         officerId: this.me(),
         note: (this.state.reviewNote[claim.id] || '').trim() || undefined
       });
@@ -227,28 +217,47 @@ class Missions extends React.Component {
     return this.act(async () => {
       const completionGroupId = (this.state.claimGroup[mission.id] || '').trim() || undefined;
       const note = (this.state.claimNote[mission.id] || '').trim();
+      const payoutAddress = completionGroupId ? undefined : ((this.state.claimPayout[mission.id] || '').trim() || undefined);
       await this.post(`/missions/${mission.id}/claim`, {
         claimantId: me,
         note: note || undefined,
-        completionGroupId
+        completionGroupId,
+        payoutAddress
       });
       this.setState({
         claimOpen: Object.assign({}, this.state.claimOpen, { [mission.id]: false }),
         claimGroup: Object.assign({}, this.state.claimGroup, { [mission.id]: '' }),
-        claimNote: Object.assign({}, this.state.claimNote, { [mission.id]: '' })
+        claimNote: Object.assign({}, this.state.claimNote, { [mission.id]: '' }),
+        claimPayout: Object.assign({}, this.state.claimPayout, { [mission.id]: '' })
       });
     }, 'Completion submitted — awaiting authority approval.');
   }
 
+  /** Sign the payout with the unlocked authority key; broadcast at threshold. */
   async buildPayout (mission) {
-    return this.act(async () => {
+    if (this.state.busy) return;
+    this.setState({ busy: true, error: null, notice: null });
+    try {
       const e = mission.escrow || {};
       const toAddress = e.payeeKind === 'group'
         ? (e.payeeAddress || undefined)
         : ((this.state.payoutAddr[mission.id] || '').trim() || e.payeeAddress || undefined);
-      const built = await this.post(`/missions/${mission.id}/payout`, { toAddress });
-      this.setState({ psbt: Object.assign({}, this.state.psbt, { [mission.id]: built.psbt }) });
-    }, 'Payout PSBT built — authorities sign it with their own wallets.');
+      if (!e.payoutPsbt || (toAddress && e.payoutAddress && toAddress !== e.payoutAddress)) {
+        await this.post(`/missions/${mission.id}/payout`, { toAddress });
+      }
+      const out = await this.post(`/missions/${mission.id}/payout`, { sign: true, toAddress });
+      const done = !!(out && out.txid);
+      this.setState({
+        busy: false,
+        notice: done
+          ? 'Payout sent.'
+          : `Signed. ${out.threshold - out.signatures} more authority signature(s) needed — share the PSBT with another authority.`,
+        psbt: Object.assign({}, this.state.psbt, { [mission.id]: done ? null : out.psbt })
+      });
+      await this.refresh();
+    } catch (err) {
+      this.setState({ busy: false, error: err.message });
+    }
   }
 
   myGroups () {
@@ -290,16 +299,23 @@ class Missions extends React.Component {
                 className: 'mi-btn good',
                 disabled: this.state.busy || !e.payeeAddress,
                 onClick: () => this.buildPayout(m)
-              }, 'Build payout PSBT (group wallet)')
+              }, 'Pay out to group wallet')
             )
             : React.createElement('div', { className: 'mi-row' },
               React.createElement('input', {
                 style: { flex: 1, background: 'var(--bg)', border: '1px solid var(--line)', color: 'var(--text)', borderRadius: 7, padding: '7px 9px', fontSize: 12 },
-                placeholder: claim ? `payout address for ${String(claim.claimantId).slice(0, 10)}…` : 'payout address',
+                placeholder: e.payeeAddress
+                  ? `claimant's address: ${e.payeeAddress}`
+                  : (claim ? `payout address for ${String(claim.claimantId).slice(0, 10)}…` : 'payout address'),
                 value: this.state.payoutAddr[m.id] || '',
                 onChange: (ev) => this.setState({ payoutAddr: Object.assign({}, this.state.payoutAddr, { [m.id]: ev.target.value }) })
               }),
-              React.createElement('button', { className: 'mi-btn good', disabled: this.state.busy, onClick: () => this.buildPayout(m) }, 'Build payout PSBT')
+              React.createElement('button', {
+                className: 'mi-btn good',
+                disabled: this.state.busy || !((this.state.payoutAddr[m.id] || '').trim() || e.payeeAddress),
+                title: 'Sign with your unlocked authority identity and broadcast once enough authorities have signed',
+                onClick: () => this.buildPayout(m)
+              }, 'Pay out')
             ),
           this.state.psbt[m.id]
             ? React.createElement('textarea', { className: 'mi-psbt', readOnly: true, value: this.state.psbt[m.id] })
@@ -322,6 +338,15 @@ class Missions extends React.Component {
           onChange: (e) => this.setState({ claimNote: Object.assign({}, this.state.claimNote, { [m.id]: e.target.value }) })
         })
       ),
+      Number(m.reward) > 0 && !this.state.claimGroup[m.id]
+        ? React.createElement('div', { className: 'mi-field' },
+          React.createElement('label', null, 'Your Bitcoin payout address (optional)'),
+          React.createElement('input', {
+            value: this.state.claimPayout[m.id] || '',
+            placeholder: 'bc1… / tb1… / bcrt1… — where the reward is paid',
+            onChange: (e) => this.setState({ claimPayout: Object.assign({}, this.state.claimPayout, { [m.id]: e.target.value }) })
+          }))
+        : null,
       React.createElement('div', { className: 'mi-field' },
         React.createElement('label', null, 'Completion group (optional — payout to group wallet)'),
         React.createElement('select', {

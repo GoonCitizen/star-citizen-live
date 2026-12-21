@@ -41,14 +41,16 @@ describe('Dashboard chrome', () => {
     assert.ok(findType(chat, GlobalChatDock)[0].props.hide);
   });
 
-  it('offers a header QR scanner for signer invitations', () => {
+  it('offers the signer QR scanner in the gear menu, not as a header button', () => {
     const dash = new Dashboard({});
     dash.state.online = true;
     dash.state.status = 'ok';
-    const tree = dash.render();
-    const buttons = collect(tree, (n) => n && n.$$typeof === 'element' && n.type === 'button');
-    const scan = buttons.find((n) => n.props && n.props['aria-label'] === 'Scan QR to link a signer');
-    assert.ok(scan, 'missing QR scan button');
+    const isScan = (n) => n && n.$$typeof === 'element' && n.type === 'button' && /Scan QR to link a signer/.test(textOf(n));
+    assert.equal(collect(dash.render(), isScan).length, 0, 'menu closed: no scan button in the header');
+    dash.state.showAppMenu = true;
+    const scan = collect(dash.render(), isScan)[0];
+    assert.ok(scan, 'missing QR scan menu item');
+    assert.equal(scan.props.role, 'menuitem');
     assert.equal(typeof dash.openQrScanner, 'function');
     assert.equal(typeof dash.applyScannedLink, 'function');
   });
@@ -88,7 +90,7 @@ describe('Dashboard chrome', () => {
     assert.strictEqual(findType(dash.render(), DataSyncStatus).length, 1);
   });
 
-  it('offers a header Overlay toggle on desktop', () => {
+  it('offers the Group overlay toggle in the gear menu on desktop', () => {
     const prev = window.electronAPI;
     window.electronAPI = {
       identity: { get: async () => ({}) },
@@ -99,8 +101,9 @@ describe('Dashboard chrome', () => {
       const dash = new Dashboard({});
       dash.state.online = true;
       dash.state.status = 'ok';
-      const text = textOf(dash.render());
-      assert.match(text, /Overlay/);
+      assert.doesNotMatch(textOf(findByClass(dash.render(), 'ctrl')[0]), /overlay/i, 'not a header button');
+      dash.state.showAppMenu = true;
+      assert.match(textOf(findByClass(dash.render(), 'appmenu')[0]), /Group overlay/);
     } finally {
       window.electronAPI = prev;
     }

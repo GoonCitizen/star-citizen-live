@@ -11,7 +11,7 @@ const {
   walkParentChain,
   ingest,
   createCollection
-} = require('../../functions/fabricMessageCollection');
+} = require('@fabric/core/types/block').messages;
 const { summarizeMessage } = require('../../functions/fabricMessageLog');
 const Message = require('@fabric/core/types/message');
 const FabricNetwork = require('../../services/FabricNetwork');

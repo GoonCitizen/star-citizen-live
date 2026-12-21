@@ -25,6 +25,9 @@ const Peers = require('./Peers');
 const FabricMessages = require('./FabricMessages');
 const Fleet = require('./Fleet');
 const Settings = require('./Settings');
+const { TelemetryPrompt } = require('./TelemetrySetup');
+const NodeSetup = require('./NodeSetup');
+const { NodeSetupGate } = NodeSetup;
 const Account = require('./Account');
 const Wallet = require('./Wallet');
 const DocumentExchange = require('./DocumentExchange');
@@ -306,6 +309,14 @@ const CSS = `
   .pill.on{background:rgba(63,185,80,.15);color:var(--good)}
   .pill.off{background:rgba(248,81,73,.15);color:var(--kill)}
   .idchip-wrap{position:relative}
+  .appmenu-wrap{position:relative;flex:none}
+  .gear.open{border-color:var(--accent)}
+  .appmenu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:210px;
+    background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:5px;
+    box-shadow:0 12px 32px rgba(0,0,0,.45);display:grid;gap:2px}
+  .appmenu-item{background:none;border:0;color:var(--text);text-align:left;font:inherit;font-size:12.5px;
+    padding:7px 10px;border-radius:6px;cursor:pointer;white-space:nowrap}
+  .appmenu-item:hover,.appmenu-item:focus-visible{background:var(--panel2);outline:none}
   .idchip{border:1px solid transparent;cursor:pointer;font-family:inherit;
     display:inline-flex;align-items:center;gap:6px;max-width:min(280px,42vw)}
   .idchip.off{background:rgba(210,153,34,.15);color:var(--warn)}
@@ -340,10 +351,7 @@ const CSS = `
   .counts .k b{color:var(--kill)}
   .ctrl{margin-left:auto;display:flex;gap:12px;align-items:center;color:var(--muted);font-size:12.5px;
     flex-wrap:wrap;min-width:0;max-width:100%;justify-content:flex-end}
-  .ctrl .btn,.ctrl .bell,.ctrl .gear,.ctrl .qrscan,.ctrl .syncstat,.ctrl .sl-wrap,.ctrl .ov-btn{flex:none}
-  .ov-btn{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;
-    padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;line-height:1.2}
-  .ov-btn.on{border-color:var(--accent);color:var(--accent);background:rgba(59,130,246,.14)}
+  .ctrl .btn,.ctrl .bell,.ctrl .gear,.ctrl .syncstat,.ctrl .sl-wrap{flex:none}
   .gear{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;
     padding:5px 11px;font-size:14px;cursor:pointer;line-height:1;flex:none}
   .gear:hover{border-color:var(--accent)}
@@ -396,7 +404,7 @@ const CSS = `
     .counts{flex:1 1 100%;gap:8px;font-size:11.5px}
     .ctrl{flex:1 1 100%;margin-left:0;gap:6px;justify-content:flex-end;width:100%}
     .ctrl .btn{padding:4px 8px;font-size:11.5px}
-    .bell,.gear,.qrscan,.syncstat{padding:5px 8px}
+    .bell,.gear,.syncstat{padding:5px 8px}
     .idchip{max-width:min(180px,48vw)}
     input[type=text]{min-width:0;width:100%}
     .header-nav{gap:6px;margin-top:8px}
@@ -448,10 +456,6 @@ const CSS = `
   .bell.on{border-color:var(--accent);color:var(--accent)}
   .bell .dot{position:absolute;top:-4px;right:-4px;background:var(--accent);color:#fff;border-radius:999px;
     font-size:10px;font-weight:700;min-width:16px;padding:0 4px;line-height:16px;text-align:center}
-  .qrscan{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;
-    padding:5px 9px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;line-height:0}
-  .qrscan:hover{border-color:var(--accent)}
-  .qrscan svg{display:block}
   .home-card{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:16px;
     text-align:left;cursor:pointer;color:var(--text);display:grid;gap:8px;align-content:start}
   .home-card:hover{border-color:var(--accent)}
@@ -462,14 +466,9 @@ const CSS = `
   .home-tools .btn.on,.live-bar .btn.on{border-color:var(--accent);color:var(--accent)}
   .home-tools .gear.on{border-color:var(--accent);color:var(--accent);background:rgba(59,130,246,.14)}
   .home-tools .sub{margin-left:auto}
-  .home-share{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line);font-size:12.5px;line-height:1.45}
-  .home-share.off{background:rgba(210,153,34,.1)}
-  .home-share.on{background:rgba(63,185,80,.1)}
-  .home-share .home-share-copy{flex:1;min-width:16em}
-  .home-share .home-share-copy .sub{display:block;margin-top:2px;margin-left:0}
-  .home-share .btn.share-on{border-color:var(--good);color:var(--good)}
-  .home-share .btn.share-off{border-color:#d29922;color:#d29922}
-  .home-views{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 12px;align-items:center}
+  .home-share-btn.share-on{border-color:var(--good);color:var(--good)}
+  .home-share-btn.share-off{border-color:#d29922;color:#d29922}
+  .home-views{display:flex;flex-wrap:wrap;gap:6px;padding:12px 14px;align-items:center}
   .home-flyover{border-top:1px solid var(--line)}
   .gc-modal-backdrop{position:fixed;inset:0;z-index:10040;background:rgba(0,0,0,.55);
     display:flex;align-items:center;justify-content:center;padding:16px}
@@ -691,6 +690,7 @@ class Dashboard extends React.Component {
       presenceStatusText: null,
       statusDraft: '',
       showIdFlyout: false,
+      showAppMenu: false,
       presenceBusy: false,
       groupOverlay: false,
       primaryGroupColor: null,
@@ -885,6 +885,7 @@ class Dashboard extends React.Component {
     window.addEventListener('hashchange', this._onHash);
     this._onDocClick = () => {
       if (this.state.showIdFlyout) this.setState({ showIdFlyout: false });
+      if (this.state.showAppMenu) this.setState({ showAppMenu: false });
     };
     document.addEventListener('click', this._onDocClick);
     // Live lock-state from the desktop shell (auto-lock, manual lock, forget).
@@ -1671,26 +1672,60 @@ class Dashboard extends React.Component {
     }
   }
 
-  qrScanButton () {
-    return React.createElement('button', {
+  openSettingsFromMenu () {
+    this.setState({ showAppMenu: false });
+    if (this.preferAccountPages()) this.openAccount('privacy');
+    else this.setState({ showSettings: true });
+  }
+
+  /**
+   * Gear menu in the header: Settings plus the less frequent actions that
+   * used to sit beside it (Import, the group overlay, scanning a signer QR).
+   */
+  renderAppMenu () {
+    const offline = this.isOfflineMode();
+    const open = this.state.showAppMenu === true;
+    const item = (key, label, onClick, extra = {}) => React.createElement('button', Object.assign({
+      key,
       type: 'button',
-      className: 'qrscan',
-      title: 'Scan QR to link a signer',
-      'aria-label': 'Scan QR to link a signer',
-      onClick: () => { void this.openQrScanner(); }
+      role: 'menuitem',
+      className: 'appmenu-item',
+      onClick: () => {
+        this.setState({ showAppMenu: false });
+        onClick();
+      }
+    }, extra), label);
+    const items = [
+      item('settings', this.preferAccountPages() ? 'Privacy, security & keys' : 'Settings', () => this.openSettingsFromMenu()),
+      offline ? null : item('import', 'Import invite or share…', () => this.setState({ showFabricImport: true }), {
+        'data-testid': 'gc-import-btn',
+        title: 'Paste a group invite or fabric: share'
+      }),
+      offline ? null : item('qr', 'Scan QR to link a signer', () => { void this.openQrScanner(); }),
+      this.canToggleOverlay() && !offline
+        ? item('overlay', (this.state.groupOverlay ? '✓ ' : '') + 'Group overlay', () => this.toggleGroupOverlay(), {
+          role: 'menuitemcheckbox',
+          'aria-checked': this.state.groupOverlay ? 'true' : 'false',
+          title: this.state.groupOverlay ? 'Turn primary-group overlay off' : 'Turn primary-group overlay on'
+        })
+        : null
+    ].filter(Boolean);
+    return React.createElement('div', {
+      className: 'appmenu-wrap',
+      onClick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); }
     },
-    React.createElement('svg', {
-      width: 16,
-      height: 16,
-      viewBox: '0 0 16 16',
-      fill: 'none',
-      stroke: 'currentColor',
-      strokeWidth: 1.6,
-      'aria-hidden': true
-    },
-    React.createElement('path', { d: 'M2 5V3h2M14 5V3h-2M2 11v2h2M14 11v2h-2' }),
-    React.createElement('path', { d: 'M5 5h2v2H5zM9 5h2v2H9zM5 9h2v2H5zM9 9h1v1H9z' })
-    ));
+    React.createElement('button', {
+      type: 'button',
+      className: 'gear' + (open ? ' open' : ''),
+      'data-testid': 'gc-settings-gear',
+      title: 'Settings and more',
+      'aria-label': 'Settings and more',
+      'aria-haspopup': 'menu',
+      'aria-expanded': open ? 'true' : 'false',
+      onClick: () => this.setState((s) => ({ showAppMenu: !s.showAppMenu, showIdFlyout: false }))
+    }, '⚙️'),
+    open ? React.createElement('div', { className: 'appmenu', role: 'menu' }, items) : null
+    );
   }
 
   networkViewList () {
@@ -1795,29 +1830,21 @@ class Dashboard extends React.Component {
     }
   }
 
-  renderHomeShareStrip () {
+  /** One toggle in the Home toolbar: share parsed Game.log activity with the mesh. */
+  renderHomeShareButton () {
     if (!androidSurface('heatmap') || !androidSurface('logShare')) return null;
+    if (this.state.offlineMode) return null;
     const on = this.state.shareLogsGlobal === true || this.state.shareLogsActive === true;
-    return React.createElement('div', {
-      className: 'home-share ' + (on ? 'on' : 'off')
-    },
-      React.createElement('div', { className: 'home-share-copy' },
-        on ? 'Sharing parsed Game.log activity with the mesh.' : 'Game logs stay on this node.',
-        React.createElement('span', { className: 'sub' },
-          on
-            ? 'All logs includes intel peers send back. My logs is still only this node’s corpus.'
-            : 'Always accumulated locally for analysis. Turn this on so connected peers who also share can acquire your logs.')
-      ),
-      React.createElement('button', {
-        type: 'button',
-        className: 'btn ' + (on ? 'share-on' : 'share-off'),
-        disabled: this.state.shareLogsBusy,
-        title: on
-          ? 'Stop publishing parsed Game.log events to connected Fabric peers'
-          : 'Publish parsed Game.log events to connected Fabric peers',
-        onClick: () => this.toggleHomeLogShare()
-      }, on ? 'Sharing on' : 'Share with mesh')
-    );
+    return React.createElement('button', {
+      type: 'button',
+      className: 'btn home-share-btn ' + (on ? 'share-on' : 'share-off'),
+      'aria-pressed': on ? 'true' : 'false',
+      disabled: this.state.shareLogsBusy,
+      title: on
+        ? 'Sharing parsed Game.log activity with the mesh. All logs includes intel peers send back; My logs is only this node. Click to stop sharing.'
+        : 'Game logs stay on this node (always kept locally for analysis). Click to share them, so connected peers who also share can get your logs.',
+      onClick: () => this.toggleHomeLogShare()
+    }, on ? '● Sharing logs' : 'Share with mesh');
   }
 
   renderHomeLogScopeButtons (kind) {
@@ -2749,7 +2776,7 @@ class Dashboard extends React.Component {
         ? 'locating Game.log…'
         : (info.exists
           ? `${info.channel || 'log'} · ${fmt(info.size)} · ${shortTime(info.mtime)}`
-          : 'Game.log not found — set path in Settings'));
+          : 'Game.log not found. Choose it under Settings → Game & overlay.'));
     const items = this.filteredFeedItems();
     const cats = this.state.feedCategories || FEED_CATEGORIES;
     const sources = this.state.feedSourcesMeta || FEED_SOURCES;
@@ -3009,7 +3036,7 @@ class Dashboard extends React.Component {
       ['documents', '📁 Files', 'This node\'s file catalog — create, publish, and chat attachments. Not hub.fabric.pub.',
         'advanced mode · settings.documents.enable'],
       ['groups', '👥 Groups', 'Create a squad, Share a join invite, and accept requests from Notifications. Local tags stay on this node.',
-        'pages at /groups/:id · Import… to join'],
+        'pages at /groups/:id · ⚙️ → Import invite to join'],
       ['map', '🗺️ Map', 'Browse the wiki star map, open a landing zone, and see who this node has recorded there.',
         'Stanton / Pyro / Nyx · local player reports'],
       ['missions', '⭐ Missions', 'Post contracts with Bitcoin rewards — submit completion, authorities approve with Schnorr signatures, coins unlock.',
@@ -3059,6 +3086,7 @@ class Dashboard extends React.Component {
                 className: 'btn' + (this.state.homeFiltersOpen ? ' on' : ''),
                 onClick: () => this.toggleHomeFilters()
               }, activeFilters || 'Filters'),
+              this.renderHomeShareButton(),
               (this.state.historySync && this.state.historySync.status === 'running')
                 ? React.createElement('span', { className: 'sub' },
                   `Indexing ${this.state.historySync.fileIndex || 0}/${this.state.historySync.files || 0} logs…`)
@@ -3073,7 +3101,6 @@ class Dashboard extends React.Component {
             )
             : null
         ),
-        this.renderHomeShareStrip(),
         androidSurface('heatmap') && this.state.homeFiltersOpen && m ? this.renderHomeFilters(m) : null,
         androidSurface('heatmap')
           ? React.createElement('div', { className: 'home-views' },
@@ -3316,6 +3343,21 @@ class Dashboard extends React.Component {
           showIdentity: false
         })
       }),
+      // Node operator setup: once, after the identity exists, on a local node.
+      React.createElement(NodeSetupGate, {
+        ready: !!this.state.identityPubkey,
+        onOpenChange: (open) => this.setState({ nodeSetupOpen: open }),
+        onApplied: (r) => { if (r && r.answers && r.answers.offlineMode !== undefined) this.applyOfflineMode(r.answers.offlineMode === true); },
+        onOpenTelemetry: () => this.setState({ showSettings: true, settingsSection: 'game' })
+      }),
+      this.state.showNodeSetup
+        ? React.createElement(NodeSetup, {
+          rerun: true,
+          onApplied: (r) => { if (r && r.answers && r.answers.offlineMode !== undefined) this.applyOfflineMode(r.answers.offlineMode === true); },
+          onOpenTelemetry: () => this.setState({ showNodeSetup: false, showSettings: true, settingsSection: 'game' }),
+          onClose: () => this.setState({ showNodeSetup: false })
+        })
+        : null,
       this.state.showQrScan
         ? React.createElement(QrScanOverlay, {
           error: this.state.qrScanError,
@@ -3338,10 +3380,19 @@ class Dashboard extends React.Component {
         }
       }),
       this.renderMyLogsModal(),
+      // Star Citizen 5.0 telemetry: one-time prompt that opens the walkthrough.
+      // Hidden while node setup is open: setup asks about telemetry itself.
+      this.state.nodeSetupOpen || this.state.showNodeSetup
+        ? null
+        : React.createElement(TelemetryPrompt, {
+          onSetup: () => this.setState({ showSettings: true, settingsSection: 'game' })
+        }),
       this.state.showSettings
         ? React.createElement(Settings, {
+          section: this.state.settingsSection || undefined,
           onOfflineModeChange: (on) => this.applyOfflineMode(on),
-          onClose: () => this.setState({ showSettings: false }),
+          onClose: () => this.setState({ showSettings: false, settingsSection: null }),
+          onRunSetup: () => this.setState({ showSettings: false, settingsSection: null, showNodeSetup: true }),
           onOpenIdentity: (section) => {
             this.setState({ showSettings: false });
             if (this.preferAccountPages()) this.openAccount(section || 'keys');
@@ -3418,26 +3469,6 @@ class Dashboard extends React.Component {
             }, 'players ', React.createElement('b', null, c.players))
           ),
                     React.createElement('div', { className: 'ctrl' },
-            !(this.isOfflineMode() || this.isStaticClient() || this.isPublicVisitor())
-              ? React.createElement('button', {
-                type: 'button',
-                className: 'btn',
-                title: 'Paste a group invite or fabric: share',
-                'data-testid': 'gc-import-btn',
-                onClick: () => this.setState({ showFabricImport: true })
-              }, 'Import…')
-              : null,
-            this.canToggleOverlay() && !this.isOfflineMode()
-              ? React.createElement('button', {
-                type: 'button',
-                className: 'ov-btn' + (this.state.groupOverlay ? ' on' : ''),
-                title: this.state.groupOverlay
-                  ? 'Turn primary-group overlay off'
-                  : 'Turn primary-group overlay on',
-                onClick: () => this.toggleGroupOverlay()
-              }, this.state.groupOverlay ? 'Overlay on' : 'Overlay')
-              : null,
-            this.isOfflineMode() ? null : this.qrScanButton(),
             !(this.isOfflineMode() || this.isStaticClient() || this.isPublicVisitor())
               ? React.createElement(DataSyncStatus, {
                 variant: 'compact',
@@ -3523,18 +3554,7 @@ class Dashboard extends React.Component {
                 onSignedOut: () => this.onSiteSignedOut()
               }),
             !(this.isStaticClient() || this.isPublicVisitor())
-              ? React.createElement('button', {
-                type: 'button',
-                className: 'gear',
-                'data-testid': 'gc-settings-gear',
-                title: this.preferAccountPages()
-                  ? 'Privacy, security, keys'
-                  : 'Settings — Privacy, log path, Fabric, runtime',
-                onClick: () => {
-                  if (this.preferAccountPages()) this.openAccount('privacy');
-                  else this.setState({ showSettings: true });
-                }
-              }, '⚙️')
+              ? this.renderAppMenu()
               : null
           )
         ),

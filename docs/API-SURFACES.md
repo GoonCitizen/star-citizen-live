@@ -176,7 +176,8 @@ a restart signs everyone out.
 
 Standalone `http.createServer` → `_handle` (desktop / Android / `SC_MODE=server`
 behind Caddy). `apiHandler()` (embed) only claims `/sessions*`, `GET|OPTIONS /`,
-`/services/peering*`, and `/services/star-citizen*` — root aliases such as
+`/services/peering*`, Hub's `GET /offers` and `GET /documents/:id/offers`, and
+`/services/star-citizen*` — root aliases such as
 `/settings` and SPA `/groups/:id` are **standalone-only**.
 
 **Prefix:** JSON APIs live at `/services/star-citizen/…`. Rows marked **also /**
@@ -213,7 +214,10 @@ Passport / Hub desktop treat `relay.goon.vc` like a Hub origin.
 | `GET` | `/services/delegation/mailbox` | A key collects its mail with a signed fetch frame in the mailbox header. |
 | `OPTIONS` | `/` | Application resource contract (ARC). |
 | `GET` `HEAD` `OPTIONS` | `/services/peering` | PeeringCapability + inline `OracleAttestation`. |
+| `GET` | `/offers` | Peer document offers (`?documentId=`) as Hub's `ListDocumentOffersResult`; same route and implementation as Hub (`@fabric/hub/functions/documentInventoryMarket`, State `/collections/documentoffers`). Session; gated `settings.documents.enable`. |
+| `GET` | `/documents/:id/offers` | One document's offers, same shape. |
 | `GET` `HEAD` `OPTIONS` | `/services/peering/attestation` | Attestation body only. |
+| `GET` | `/services/setup/checks` | Session; node operator setup checks in Hub's row shape `{ id, label, required, ok, detail }` (the route Hub's `SetupSystemChecks` and Sensemaker's Onboarding read; `?network=0` skips the public-hub probe). Local nodes only (hosted 400). |
 
 ### Loopback delegate (desktop)
 
@@ -275,6 +279,20 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `POST` | `/corpus/sync` | Local-player; hosted 400. |
 | `POST` | `/corpus/import` | Local-player; hosted 400. |
 | `POST` | `/corpus/remove` | Local-player. |
+| `GET` | `/strings` | Session; GoonStrings status per channel. Desktop only (hosted / Android 400). |
+| `POST` | `/strings/install` | `{ dir \| channel }`; writes global.ini + user.cfg `g_language`. Desktop only. |
+| `POST` | `/strings/uninstall` | `{ dir \| channel }`; restores what install replaced. Desktop only. |
+| `GET` `DELETE` | `/telemetry` | Session; SC 5.0 game telemetry status, walkthrough steps, live summary (`?probe=0` skips the port check). `DELETE` = stop, forget the passphrase, delete the journal. Desktop only (hosted / Android 400). The live summary stays local; derived events are shared as the `telemetry` SCEventBatch collection only when log sharing is on. See `docs/STAR-CITIZEN-TELEMETRY.md`. |
+| `GET` | `/telemetry/journal` | Session; `?limit=`. Local telemetry events, newest last. |
+| `POST` | `/telemetry/consent` | `{ accept: true }`; agree to the telemetry disclosure. |
+| `POST` | `/telemetry/dismiss` | Hide the dashboard setup prompt. |
+| `POST` | `/telemetry/passphrase` | `{ passphrase }` or `{ fromUserCfg: <channel dir> }`; stored 0600 outside the Store, never returned. |
+| `POST` | `/telemetry/settings` | `{ address?, journal? }`. |
+| `POST` | `/telemetry/reconnect` | Retry the game connection now. |
+| `GET` | `/setup` | Session; node operator setup (first launch): `status` (`configured`, `prompt`, …), `steps`, `presets`, `fields`, `answers` (from saved settings), `secrets` (booleans only). `?checks=1` adds the checks. Local nodes only (hosted 400). See `functions/nodeSetup.js`. |
+| `POST` | `/setup/preview` | `{ answers }` → `{ answers, errors, plan, lines }`; saves nothing. |
+| `POST` | `/setup` | `{ answers, force? }`; writes the plan, applies it live, marks the node set up. 409 once set up unless `force: true` (like Hub's `POST /settings`). Secrets go to their files, never back. |
+| `POST` | `/setup/skip` | "Not now": hides the first-launch prompt; the node stays unconfigured. |
 | `GET` | `/fs` | Directory listing; hosted 400. Session. |
 | `GET` | `/activity-tree` | Session. |
 | `POST` | `/activity-tree/publish` | |
@@ -334,7 +352,7 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `GET`/`POST` | `/missions/:id/share` | Opaque `fabric:` MissionBroadcast clip (clipboard + optional mesh relay; creator-only) |
 | `POST` | `/missions/:id/claim` | |
 | `GET` `POST` | `/missions/:id/escrow` | |
-| `POST` | `/missions/:id/payout` | |
+| `POST` | `/missions/:id/payout` | `{ toAddress }` builds the payout PSBT (the mission's amount; any surplus returns to the escrow). `{ sign: true }` signs with the unlocked local authority key(s) and broadcasts at threshold; `{ psbt }` merges a copy signed elsewhere; `{ signedTxHex }` broadcasts a finished transaction. |
 | `GET` | `/missionbroadcasts` | |
 | `POST` | `/missionbroadcasts/:id/accept` | |
 | `POST` | `/missionbroadcasts/:id/ignore` | |
@@ -352,7 +370,7 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `POST` | `/events` | Legacy signed batch; **403 unless** `ingest.httpEnable` / `SC_HTTP_INGEST=1`. Not peering. |
 | `GET` `POST` | `/documents` | Gated `settings.documents.enable`. Session. |
 | `POST` | `/documents/inventory` | `P2P_INVENTORY_REQUEST`. |
-| `GET` | `/documents/offers` | Session. |
+| `GET` | `/documents/offers` | Session. Legacy `{ type: 'DocumentOffers', data }`; prefer Hub's `/offers`. |
 | `GET` | `/documents/:id` | Session; includes bytes when stored. |
 | `POST` | `/documents/:id/publish` | |
 | `POST` | `/documents/:id/cluster-sync` | |

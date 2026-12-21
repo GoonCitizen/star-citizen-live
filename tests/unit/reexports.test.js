@@ -51,21 +51,17 @@ describe('local @fabric re-exports', () => {
     );
     assert.equal(
       require('../../functions/contractMessageCommit'),
-      require('@fabric/core/functions/contractMessageCommit')
+      require('@fabric/core/types/contract').Journal.commit
     );
     assert.equal(
       require('../../functions/contractMessageAccumulate'),
-      require('@fabric/core/functions/contractMessageAccumulate')
-    );
-    assert.equal(
-      require('../../functions/fabricMessageCollection'),
-      require('@fabric/core/functions/fabricMessageCollection')
+      require('@fabric/core/types/contract').Journal.accumulate
     );
   });
 
   it('re-exports contract sidechain locals with fromCore', () => {
     const local = require('../../functions/contractSidechain');
-    const core = require('@fabric/core/functions/contractSidechainLocal');
+    const core = require('@fabric/core/types/contract').sidechain.local;
     assert.equal(local.fromCore, true);
     assert.equal(typeof local.storePathsForContract, 'function');
     assert.equal(local.storePathsForContract, core.storePathsForLocalContract);

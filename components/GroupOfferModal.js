@@ -167,7 +167,7 @@ class GroupOfferModal extends React.Component {
       const inv = data.invite;
       const groupKey = (data.group && data.group.id) || inv.contractId;
       if (!groupKey || !inv.inviteId) {
-        throw new Error('Invite ingested but group id is missing — try again after FABRIC_XPRV identity is loaded');
+        throw new Error('The invite was received but did not name a group. Unlock your identity, then paste the invite again.');
       }
       const r = await fetch(`${BASE}/groups/${encodeURIComponent(groupKey)}/invites/${encodeURIComponent(inv.inviteId)}/accept`, {
         method: 'POST',

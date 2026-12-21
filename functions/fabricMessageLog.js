@@ -355,7 +355,7 @@ function summarizeBuffer (buffer, meta = {}) {
  * @returns {object}
  */
 function collectionFromLog (log, opts = {}) {
-  const col = require('@fabric/core/functions/fabricMessageCollection');
+  const col = require('@fabric/core/types/block').messages;
   const collection = col.createCollection();
   if (!log || typeof log.list !== 'function') return col.toJSON(collection);
   const rows = log.list({
@@ -380,7 +380,7 @@ function collectionFromLog (log, opts = {}) {
  * @returns {object}
  */
 function replayLogCollection (doc, handler) {
-  const col = require('@fabric/core/functions/fabricMessageCollection');
+  const col = require('@fabric/core/types/block').messages;
   return col.replay(col.fromJSON(doc), handler);
 }
 

@@ -4,6 +4,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 
 require('../helpers/installReactStub');
+const { settingsText } = require('../helpers/settingsText');
 const { textOf } = require('../helpers/reactTree');
 const Identity = require('../../components/Identity');
 const ProfilePage = require('../../components/ProfilePage');
@@ -78,7 +79,7 @@ describe('profile playtimes UI', () => {
   it('points Settings at the My profile publish opt-in instead of a local profile toggle', () => {
     const settings = new Settings({});
     settings.state.loading = false;
-    const text = textOf(settings.render());
+    const text = settingsText(settings);
     assert.match(text, /When you fly/);
     assert.match(text, /Publish when I fly/);
     assert.match(text, /My profile/);

@@ -110,6 +110,21 @@
       background: rgba(11, 14, 20, 0.35);
       border: 1px solid var(--line);
     }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 4px; }
+    .legend i {
+      width: 7px; height: 7px; border-radius: 50%; display: inline-block;
+    }
+    .sw-primary { background: #3fb950; }
+    .sw-member { background: #58a6ff; }
+    .sw-wary { background: #d29922; }
+    .sw-hostile { background: #f85149; }
     .voice {
       font-size: 11.5px;
       line-height: 1.4;
@@ -146,6 +161,12 @@
     <div class="voice idle" id="voice">Voice · not joined</div>
     <div id="comp"></div>
     <svg class="map" id="map" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" hidden></svg>
+    <div class="legend" id="legend" hidden>
+      <span><i class="sw-primary"></i>Primary</span>
+      <span><i class="sw-member"></i>Member groups</span>
+      <span data-mark="wary" hidden><i class="sw-wary"></i>Low reputation</span>
+      <span data-mark="hostile" hidden><i class="sw-hostile"></i>Hostile</span>
+    </div>
     <div class="list" id="list">
       <div class="empty">Loading…</div>
     </div>
@@ -157,6 +178,7 @@
     const listEl = document.getElementById('list');
     const compEl = document.getElementById('comp');
     const mapEl = document.getElementById('map');
+    const legendEl = document.getElementById('legend');
     const offBtn = document.getElementById('overlay-off');
     const voiceEl = document.getElementById('voice');
 
@@ -215,16 +237,24 @@
       return Math.min(96, Math.max(4, v * 100));
     }
 
+    function contactFill (mark) {
+      if (mark === 'member') return '#58a6ff';
+      if (mark === 'wary') return '#d29922';
+      if (mark === 'hostile') return '#f85149';
+      return '#3fb950';
+    }
+
     function renderMap (data) {
       if (!mapEl) return;
       const layout = data && data.map;
-      const owner = data && data.owner;
-      if (!owner || !layout || !Array.isArray(layout.bodies)) {
+      if (!layout || !Array.isArray(layout.bodies)) {
         mapEl.setAttribute('hidden', '');
         mapEl.innerHTML = '';
+        if (legendEl) legendEl.setAttribute('hidden', '');
         return;
       }
       mapEl.removeAttribute('hidden');
+      const seen = { wary: false, hostile: false };
       let html = '<rect x="0" y="0" width="100" height="100" fill="#0b0e14" opacity="0.35"></rect>';
       (layout.bodies || []).forEach((b) => {
         html += '<circle cx="' + pct(b.nx) + '" cy="' + pct(b.ny) + '" r="1.6" fill="' +
@@ -234,9 +264,18 @@
         html += '<circle cx="' + pct(p.nx) + '" cy="' + pct(p.ny) + '" r="1.1" fill="#d29922"></circle>';
       });
       (layout.members || []).forEach((p) => {
-        html += '<circle cx="' + pct(p.nx) + '" cy="' + pct(p.ny) + '" r="1.8" fill="#f78166"></circle>';
+        if (p.mark === 'wary' || p.mark === 'hostile') seen[p.mark] = true;
+        html += '<circle cx="' + pct(p.nx) + '" cy="' + pct(p.ny) + '" r="1.8" fill="' +
+          contactFill(p.mark) + '" stroke="#0b0e14" stroke-width="0.35"></circle>';
       });
       mapEl.innerHTML = html;
+      if (!legendEl) return;
+      legendEl.removeAttribute('hidden');
+      legendEl.querySelectorAll('[data-mark]').forEach((el) => {
+        const mark = el.getAttribute('data-mark');
+        if (seen[mark]) el.removeAttribute('hidden');
+        else el.setAttribute('hidden', '');
+      });
     }
 
     function renderComp (data) {

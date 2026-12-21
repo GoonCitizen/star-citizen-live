@@ -90,6 +90,33 @@ const {
 } = peerHost;
 
 const localPeerHost = require('../functions/fabricPeerHostLocal');
+
+/** Default rendezvous nodes, in order: relay.goon.vc, hub.goon.vc, hub.fabric.pub. */
+const DEFAULT_RENDEZVOUS = Object.freeze(['relay.goon.vc:7777', 'hub.goon.vc:7777', 'hub.fabric.pub:7777']);
+
+/** Most rendezvous nodes named in one offer (sent or accepted). */
+const MAX_RENDEZVOUS = 8;
+
+/**
+ * `host:port` rendezvous list: valid Fabric addresses, deduped, at most
+ * {@link MAX_RENDEZVOUS}. Bare hosts get port 7777.
+ * @param {*} list
+ * @returns {Array<string>}
+ */
+function sanitizeRendezvousList (list) {
+  const out = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (typeof item !== 'string') continue;
+    const raw = item.trim();
+    if (!raw || raw.length > 260) continue;
+    let addr = null;
+    try { addr = normalizeFabricAddress(raw.includes(':') ? raw : `${raw}:7777`, { migrate: true }); } catch (_) { addr = null; }
+    if (!addr || out.includes(addr)) continue;
+    out.push(addr);
+    if (out.length >= MAX_RENDEZVOUS) break;
+  }
+  return out;
+}
 // Local canonicalize includes dedicated-NIC IP aliases (http pin may lag).
 const canonicalizeFabricPeerDial = localPeerHost.canonicalizeFabricPeerDial;
 
@@ -99,6 +126,8 @@ const APP_RELAY_TYPES = new Set([
   CONTRACT_BODY_TYPES.MissionBroadcast,
   CONTRACT_BODY_TYPES.MissionClaim || 'MissionClaim',
   CONTRACT_BODY_TYPES.MissionClaimDecision || 'MissionClaimDecision',
+  CONTRACT_BODY_TYPES.MissionApplication || 'MissionApplication',
+  CONTRACT_BODY_TYPES.MissionApplicationDecision || 'MissionApplicationDecision',
   CONTRACT_BODY_TYPES.SCEventBatch,
   CONTRACT_BODY_TYPES.GameStateSnapshot,
   PEER_PROFILE_TYPE,
@@ -226,6 +255,11 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
         } else if ((appType === CONTRACT_BODY_TYPES.MissionClaimDecision || appType === 'MissionClaimDecision') &&
           typeof handlers.onMissionClaimDecision === 'function') {
           handlers.onMissionClaimDecision(object, signer, meta);
+        } else if (appType === 'MissionApplication' && typeof handlers.onMissionApplication === 'function') {
+          handlers.onMissionApplication(object, signer, meta);
+        } else if (appType === 'MissionApplicationDecision' &&
+          typeof handlers.onMissionApplicationDecision === 'function') {
+          handlers.onMissionApplicationDecision(object, signer, meta);
         } else if (appType === CONTRACT_BODY_TYPES.SCEventBatch && typeof handlers.onEventBatch === 'function') {
           handlers.onEventBatch(object, signer, meta);
         } else if (appType === CONTRACT_BODY_TYPES.GameStateSnapshot && typeof handlers.onGameStateSnapshot === 'function') {
@@ -434,6 +468,10 @@ class FabricNetwork extends EventEmitter {
       advertiseHost: null,
       ownHosts: null,
       broadcastPeering: false,
+      // Rendezvous nodes (host:port) named in our peering offers: peers we keep
+      // sessions with that relay mesh messages, so a node without a public host
+      // can still be announced and reached through them.
+      rendezvous: DEFAULT_RENDEZVOUS.slice(),
       messageLog: null,
       messageLogCapacity: undefined
     }, settings);
@@ -456,6 +494,8 @@ class FabricNetwork extends EventEmitter {
   static get DEFAULT_SEEDS () { return DEFAULT_SEEDS.slice(); }
   static isNetworkHubAddress (v) { return isNetworkHubAddress(v); }
   static isLoopbackFabricAddress (v) { return isLoopbackFabricAddress(v); }
+  static sanitizeRendezvousList (list) { return sanitizeRendezvousList(list); }
+  static get DEFAULT_RENDEZVOUS () { return DEFAULT_RENDEZVOUS; }
   static isSelfFabricAddress (v, listenPort, opts) { return isSelfFabricAddress(v, listenPort, opts); }
   static collectOwnFabricHosts (opts) { return collectOwnFabricHosts(opts); }
   static canonicalizeFabricPeerDial (v, listenPort, opts) {
@@ -864,6 +904,14 @@ class FabricNetwork extends EventEmitter {
         this.emit('missionClaimDecision', { object, source, meta });
         this._forward('onMissionClaimDecision', object, source, meta);
       },
+      onMissionApplication: (object, source, meta) => {
+        this.emit('missionApplication', { object, source, meta });
+        this._forward('onMissionApplication', object, source, meta);
+      },
+      onMissionApplicationDecision: (object, source, meta) => {
+        this.emit('missionApplicationDecision', { object, source, meta });
+        this._forward('onMissionApplicationDecision', object, source, meta);
+      },
       onEventBatch: (object, source, meta) => {
         this.emit('eventBatch', { object, source, meta });
         this._forward('onEventBatch', object, source, meta);
@@ -1164,6 +1212,27 @@ class FabricNetwork extends EventEmitter {
         } catch (_) { /* ignore */ }
       }
     }
+    // An offer without a direct address names rendezvous nodes instead:
+    // connect to one so the announcer is reachable through its relay.
+    let via = 'direct';
+    if (!addrs.length && object.rendezvous && Array.isArray(object.rendezvous.hubs)) {
+      const connected = new Set(Object.keys((this._peer && this._peer.connections) || {}));
+      const hubs = sanitizeRendezvousList(object.rendezvous.hubs)
+        .map((addr) => this._canonicalizeDial(addr))
+        .filter(Boolean)
+        .filter((addr) => !isLoopbackFabricAddress(addr) || this.settings.allowLoopbackDiscovery);
+      const shared = hubs.some((addr) => [...connected].some((c) => FabricNetwork.connectionMatchesAddress(c, addr)));
+      if (!shared) {
+        for (const addr of hubs.slice(0, 2)) {
+          const parts = splitFabricHostPort(addr);
+          if (!parts.host || parts.port == null) continue;
+          if (this._peer && typeof this._peer._enqueuePeeringCandidate === 'function') {
+            try { this._peer._enqueuePeeringCandidate(parts.host, parts.port, {}); } catch (_) { /* ignore */ }
+          }
+        }
+      }
+      if (hubs.length) { addrs.push(...hubs); via = 'rendezvous'; }
+    }
     this.fillPeerSlots();
     if (addrs.length) {
       logFabricPeer(kind, addrs.join(', '));
@@ -1172,7 +1241,8 @@ class FabricNetwork extends EventEmitter {
         kind,
         origin: ev && ev.origin,
         pubkey: offerPubkey,
-        peering: object.peering ? String(object.peering).trim() : null
+        peering: object.peering ? String(object.peering).trim() : null,
+        via
       };
       this.emit('peeringCandidate', payload);
       this._forward('onPeeringCandidate', payload);
@@ -1240,18 +1310,23 @@ class FabricNetwork extends EventEmitter {
   }
 
   /**
-   * When under capacity and advertise host + opt-in broadcast are set, publish
-   * P2P_PEERING_OFFER so hubs / peers can gossip this node into open slots.
+   * When under capacity and opt-in broadcast is on, publish P2P_PEERING_OFFER
+   * so hubs / peers can gossip this node into open slots. With a public
+   * advertise host the offer carries it (dial directly); without one it names
+   * only the rendezvous nodes this node holds sessions with, and receivers
+   * connect to one of those to reach it through the mesh relay.
    * @param {Object} [opts]
-   * @param {boolean} [opts.force] Skip throttle; still requires advertise host.
-   *   When force=true, skips broadcastPeering gate (Announce now).
+   * @param {boolean} [opts.force] Skip throttle and the broadcastPeering gate
+   *   (Announce now). Still needs a public host or a rendezvous node.
    */
   maybePublishPeeringOffer (opts = {}) {
     if (!this.ready) return null;
-    const host = this.settings.advertiseHost
+    let host = this.settings.advertiseHost
       ? String(this.settings.advertiseHost).trim()
       : '';
-    if (!host || isLoopbackFabricAddress(`${host}:1`)) return null;
+    if (host && isLoopbackFabricAddress(`${host}:1`)) host = '';
+    const rendezvous = this.rendezvousNodes();
+    if (!host && !rendezvous.length) return null;
     if (!opts.force && this.settings.broadcastPeering !== true) return null;
     const connCount = Object.keys(this._peer.connections || {}).length;
     const maxPeers = Number(this.settings.maxPeers) > 0
@@ -1265,23 +1340,21 @@ class FabricNetwork extends EventEmitter {
     const pubkey = this._identity && this._identity.pubkey
       ? String(this._identity.pubkey).trim().toLowerCase()
       : '';
-    const dial = peeringInfoForGoonCitizen({
-      pubkey,
-      advertiseHost: host,
-      listenPort: port
-    });
+    const dial = host
+      ? peeringInfoForGoonCitizen({ pubkey, advertiseHost: host, listenPort: port })
+      : { string: null };
+    const object = {
+      slots: Math.max(1, maxPeers - connCount),
+      transport: 'fabric',
+      pubkey: pubkey || undefined,
+      peering: dial.string || undefined,
+      rendezvous: { hubs: rendezvous }
+    };
+    if (host) Object.assign(object, { host, port });
     const payload = {
       type: 'P2P_PEERING_OFFER',
       actor: { id: pubkey || (this._identity && this._identity.pubkey) },
-      object: {
-        slots: Math.max(1, maxPeers - connCount),
-        transport: 'fabric',
-        host,
-        port,
-        pubkey: pubkey || undefined,
-        peering: dial.string || undefined,
-        rendezvous: { hubs: DEFAULT_SEEDS.slice() }
-      }
+      object
     };
     try {
       return this._signAndRelay('P2P_PEERING_OFFER', payload);
@@ -1306,6 +1379,21 @@ class FabricNetwork extends EventEmitter {
 
   setBroadcastPeering (on) {
     this.settings.broadcastPeering = on === true;
+  }
+
+  /**
+   * Rendezvous nodes for our offers (`host:port`): the default hubs plus any
+   * roster peer marked as a rendezvous.
+   * @param {Array<string>} list
+   */
+  setRendezvous (list) {
+    this.settings.rendezvous = sanitizeRendezvousList(list);
+  }
+
+  /** @returns {Array<string>} rendezvous nodes named in offers (never loopback) */
+  rendezvousNodes () {
+    return sanitizeRendezvousList(this.settings.rendezvous)
+      .filter((addr) => !isLoopbackFabricAddress(addr));
   }
 
   async stop () {
@@ -1560,6 +1648,14 @@ class FabricNetwork extends EventEmitter {
     return this._publishContractMessage(gooncitizenContractId(), type, Object.assign({}, payload));
   }
 
+  publishMissionApplication (payload) {
+    return this._publishContractMessage(gooncitizenContractId(), 'MissionApplication', Object.assign({}, payload));
+  }
+
+  publishMissionApplicationDecision (payload) {
+    return this._publishContractMessage(gooncitizenContractId(), 'MissionApplicationDecision', Object.assign({}, payload));
+  }
+
   /**
    * Discord bot coordination — inbound user request (GoonCitizen namespace).
    * @param {Object} payload DiscordRequest object
@@ -1802,7 +1898,7 @@ class FabricNetwork extends EventEmitter {
     const pubkey = this._identity && this._identity.pubkey;
     if (!pubkey) throw new Error('identity required');
     if (!Array.isArray(messages) || !messages.length) throw new Error('at least one message is required');
-    const { buildContractProposalPayload } = require('@fabric/core/functions/contractProposal');
+    const { buildContractProposalPayload } = require('@fabric/core/types/contract').proposal;
     const payload = buildContractProposalPayload({
       contractId: gooncitizenContractId(),
       parentChainRoot: opts.parentChainRoot || null,

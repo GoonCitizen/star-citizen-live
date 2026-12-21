@@ -8,6 +8,89 @@ What runs: [`AGENTS.md`](AGENTS.md) §3–§4. D-002 removed a heavyweight *tran
 
 ---
 
+## D-024 — First-launch node operator setup, inherited from Hub
+**Date:** 2026-12-20 · **Status:** Proposed (staged, not committed; owner decides)
+
+**Context.** A new install starts with defaults and no guidance: the player
+finds Settings pages one at a time (network, sharing, Discord, snapshots,
+telemetry). Hub has a first-time setup (Onboarding + `hub setup`) and
+Sensemaker inherits it. GoonCitizen composes Fabric types and does not
+subclass Hub (AGENTS.md), so it can't inherit the class.
+
+**Decision.** Add a node operator setup that inherits Hub's setup where it
+carries over, and runs once at first launch after the identity exists:
+- the same checks route and row shape (`GET /services/setup/checks`), with
+  Hub's own Fabric-environment and Tor checks taken from the installed
+  `@fabric/hub`; Bitcoin Core is not required here;
+- Hub's step order (Welcome → System → Node → …) and apply-once rule
+  (409 once configured unless `force`), with a Review step listing every
+  change first;
+- answers are existing settings, canonicalized by `settingsStore.putSetting`,
+  applied live through the code `PUT /settings/:name` uses; a `nodeSetup`
+  marker plays `IS_CONFIGURED`;
+- presets fill the later steps (player, org operator, public node, offline);
+  nothing is shared unless the player or the preset turns it on;
+- `npm run setup` asks the same questions in a terminal, like `hub setup`.
+
+Telemetry consent stays in its walkthrough (D-023). Secrets never come back
+in a response or CLI output.
+
+**Open for the owner.**
+- Hub does not export `functions/hubSystemChecks` yet; this tree loads it
+  from Hub's package folder. Exporting it (and perhaps a framework-free
+  setup step model) from Hub would make the inheritance an API.
+- Hosted relays stay environment-configured; should `npm run setup` also
+  write a `.env` for `SC_MODE=server`, as Sensemaker's setup does?
+- Should Bitcoin and Files (`settings/local.js` today) join setup?
+
+## D-023 — Star Citizen 5.0 game telemetry: opt-in, read-only, shared with the logs
+**Date:** 2026-12-20, amended 2026-12-21 · **Status:** Proposed (staged, not committed; owner decides)
+
+**Amendment (2026-12-21, owner decision):** derived telemetry events now join
+the general event store (`state.telemetry`) and, when the player shares logs
+(`shareLogsGlobal`, or a peer's `shareLogs`), the `SCEventBatch` uplink as
+the `telemetry` collection, like any Game.log event. Peers ingest them under
+the same field whitelist (`functions/telemetryShare.js`: kind, time, player,
+ship, quantum destination and ETA, location names, jurisdiction, CrimeStat,
+aUEC changes, tracked contract; no positions, vitals or ship systems). Turning
+sharing on also sends the recorded journal (newest 1000). The live summary,
+the passphrase, and the journal files stay on the computer, telemetry is not
+folded into Game.log history (no double-counted deaths), and it still never
+calls `TriggerGameAction`. The disclosure says so, and its version went to 2,
+so consent given under the old "never shared" wording is asked again.
+**This departs from the Star Citizen Developer Terms §5**, which keep
+telemetry on the player's device unless RSI's documentation expressly
+permits the transfer and the player enables it, and forbid pooling telemetry
+across players. The player-enabled half holds; RSI's documentation names no
+such transfer, and peers keeping each other's events is pooling. The text
+below records the original, local-only decision.
+
+**Decision:** GoonCitizen desktop reads the game client's
+`sc.game.telemetry.v1` gRPC service (Alpha 5.0+) once the player walks through
+setup: agree to a disclosure, turn on Game Telemetry in the game, paste the
+passphrase. What it reads stays on that computer: a live panel plus an
+optional 30-day journal of events derived from the frames. It is never
+gossiped, shared with groups, sent to Discord or a relay, synced to linked
+signers, or folded into Game.log history. It never calls `TriggerGameAction`.
+The transport is Node `http2` with hand-written gRPC framing and a schema-table
+protobuf decoder, with no new dependencies (§6).
+
+**Why:** the telemetry gives live state (ship, vitals, location, contract,
+quantum travel, aUEC) the Game.log lacks. CIG's SDK licence (§4–5) allows a
+tool to connect only if the player controls each action, the data stays on
+the player's device, and nothing pools players. GoonCitizen's mesh features
+would cross that line if telemetry flowed into them, so it gets its own lane.
+
+**Open for the owner:** (1) the schema tables are an adaptation of CIG's
+`.proto` under the Star Citizen Developer Terms, a separate licence from MIT
+(shipped in `docs/licenses/`). (2) That licence covers free, non-commercial
+projects; the paid Files catalog and mission escrow need a look. (3) The
+licence wants a named support and privacy contact before install; the
+disclosure only points at the issue tracker. (4) The developer must accept
+the terms. Details: `docs/STAR-CITIZEN-TELEMETRY.md`.
+
+---
+
 ## D-022 — Linked signers: a delegation protocol on Fabric Messages (supersedes D-013)
 **Date:** 2026-10-30 · **Status:** Adopted on `feature/passport-v2` (owner cuts the release)
 

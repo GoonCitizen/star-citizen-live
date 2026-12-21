@@ -53,6 +53,45 @@ describe('targeted FederationContractInvite join', () => {
     assert.equal(gm.getGroup(g.id).includes(b.pubkey), true);
   });
 
+  it('an open invite (Group Share, no invitee) admits its holder only under that invite id', async () => {
+    const a = createIdentity();
+    const b = createIdentity();
+    const gm = new GroupManager({});
+    const g = await gm.createGroup({ name: 'Open Wing', threshold: 1 }, a.pubkey);
+    gm.store.put('groupinvites', 'open-1', {
+      inviteId: 'open-1',
+      inviteePubkey: null,
+      groupId: g.id,
+      contractId: g.contractId || null,
+      status: 'pending',
+      expiresAt: Date.now() + 60000
+    });
+    gm.store.put('groupinvites', 'open-old', {
+      inviteId: 'open-old',
+      inviteePubkey: null,
+      groupId: g.id,
+      status: 'pending',
+      expiresAt: Date.now() - 1000
+    });
+    const change = (id, inviteId) => ({
+      id,
+      action: 'member.add',
+      groupId: g.id,
+      actor: b.pubkey,
+      member: b.pubkey,
+      via: 'FederationContractInvite',
+      inviteId,
+      role: 'signer',
+      ts: new Date().toISOString()
+    });
+    assert.equal(gm.ingestGroupChange(change('chg-none', undefined), b.pubkey).skipped, 'unauthorized');
+    assert.equal(gm.ingestGroupChange(change('chg-wrong', 'open-2'), b.pubkey).skipped, 'unauthorized');
+    assert.equal(gm.ingestGroupChange(change('chg-expired', 'open-old'), b.pubkey).skipped, 'unauthorized');
+    const applied = gm.ingestGroupChange(change('chg-open', 'open-1'), b.pubkey);
+    assert.equal(applied.applied, true);
+    assert.equal(gm.getGroup(g.id).includes(b.pubkey), true);
+  });
+
   it('joinFromPendingInvite refuses a different destination pubkey', async () => {
     const a = createIdentity();
     const b = createIdentity();

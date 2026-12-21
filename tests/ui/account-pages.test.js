@@ -135,8 +135,9 @@ describe('Android first-run and account pages', () => {
       dash.state.status = 'ok';
       dash.state.identityExists = true;
       dash.state.identityPubkey = '02' + 'ab'.repeat(32);
+      dash.state.showAppMenu = true;
       const shell = dash.render();
-      assert.match(textOf(shell), /Privacy, security, keys/);
+      assert.match(textOf(shell), /Privacy, security & keys/);
       assert.equal(dash.state.showIdentity, false);
     });
   });

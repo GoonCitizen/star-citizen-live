@@ -4,6 +4,7 @@ const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
 
 require('../helpers/installReactStub');
+const { settingsText } = require('../helpers/settingsText');
 const { textOf, findType, collect, findByClass, classList } = require('../helpers/reactTree');
 const Dashboard = require('../../components/Dashboard');
 const Settings = require('../../components/Settings');
@@ -33,7 +34,7 @@ describe('Offline Mode UI', () => {
     const page = new Settings({ onClose () {} });
     page.state.loading = false;
     page.state.editable = true;
-    const off = textOf(page.render());
+    const off = settingsText(page);
     assert.match(off, /Offline Mode/);
     assert.match(off, /Privacy/);
     assert.match(off, /Discord bot/);
@@ -43,7 +44,7 @@ describe('Offline Mode UI', () => {
     assert.equal(box[0].props.checked, false);
 
     page.state.offlineMode = true;
-    const on = textOf(page.render());
+    const on = settingsText(page);
     assert.match(on, /Offline Mode/);
     assert.match(on, /Game\.log path/);
     assert.doesNotMatch(on, /Privacy/);

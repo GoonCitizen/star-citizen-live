@@ -80,6 +80,26 @@ function sanitizeStatusText (value) {
   return s || null;
 }
 
+const REPUTATION_STANCES = new Set(['low', 'wary', 'hostile', 'very-low']);
+
+/**
+ * Optional local reputation on a presence record.
+ * A finite score in [-1000, 1000], or a short stance word.
+ * @param {*} value
+ * @returns {number|string|null}
+ */
+function sanitizeReputation (value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'number' || (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim()))) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < -1000 || n > 1000) return null;
+    return n;
+  }
+  const s = String(value).trim().toLowerCase().replace(/\s+/g, '-');
+  if (s === 'very-low' || s === 'verylow') return 'very-low';
+  return REPUTATION_STANCES.has(s) ? s : null;
+}
+
 /**
  * @param {*} value
  * @returns {string[]}
@@ -440,6 +460,10 @@ function mergeRemotePresence (prev, patch = {}) {
   if (patch.ownerPubkey && !base.pubkey) base.pubkey = String(patch.ownerPubkey);
   if (patch.visibility !== undefined) base.visibility = sanitizeVisibility(patch.visibility);
   if (patch.groupIds !== undefined) base.groupIds = sanitizeGroupIds(patch.groupIds);
+  if (patch.reputation !== undefined || patch.stance !== undefined) {
+    const score = patch.reputation !== undefined ? patch.reputation : patch.stance;
+    base.reputation = sanitizeReputation(score);
+  }
   base.updatedAt = patch.updatedAt || patch.sharedAt || new Date().toISOString();
   base.lastSeen = new Date().toISOString();
   return base;
@@ -494,6 +518,7 @@ module.exports = {
   sanitizeVisibility,
   sanitizeAvailability,
   sanitizeStatusText,
+  sanitizeReputation,
   sanitizeGroupIds,
   sanitizePresenceShare,
   sanitizePlaceSlug,

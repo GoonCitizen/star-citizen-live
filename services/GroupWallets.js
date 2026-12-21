@@ -17,15 +17,54 @@
  * coins left on an earlier vault can still be withdrawn by its signers.
  *
  * Group membership is GoonCitizen's own (GroupChange); federation invites
- * and responses are not used here. Withdrawal requests, signatures,
- * broadcast notices, and sync travel as `CONTRACT_MESSAGE` under the
- * federation id.
+ * and responses are not used here. A one-key signer change is announced
+ * with core's `FederationMembership` (`Federation.membershipMessage`),
+ * signed by a signer of the federation it replaces, so every member can
+ * check the new vault against `Federation.successor`. Withdrawal requests,
+ * signatures, broadcast notices, membership, and sync travel as
+ * `CONTRACT_MESSAGE` under the federation id.
  */
 
 const EventEmitter = require('events');
 const Federation = require('@fabric/core/types/federation');
-const { pubkeyXOnly, pubkeysMatch } = require('@fabric/core/functions/pubkey');
+const { pubkeyXOnly, pubkeysMatch } = require('@fabric/core/types/key');
 const { groupCosignerFor } = require('../functions/groupCosigner');
+
+/**
+ * True when the keys left after `removedKeys` still meet the descriptor's
+ * threshold. An evicted signer still blocks an n-of-n vault.
+ * @param {Object} descriptor Canonical federation descriptor
+ * @param {string[]} removedKeys
+ * @returns {boolean}
+ * @private
+ */
+function spendableWithout (descriptor, removedKeys) {
+  const drop = new Set((removedKeys || []).map((k) => pubkeyXOnly(k)).filter(Boolean));
+  const left = (descriptor.validators || []).filter((v) => !drop.has(pubkeyXOnly(v)));
+  return left.length >= Number(descriptor.threshold);
+}
+
+/**
+ * One compressed key added or removed between two validator lists.
+ * @param {string[]} before
+ * @param {string[]} after
+ * @returns {{ add: string }|{ remove: string }|null}
+ * @private
+ */
+function oneKeyChange (before, after) {
+  const id = (keys) => (keys || []).map((k) => pubkeyXOnly(k)).filter(Boolean);
+  const a = new Set(id(before));
+  const b = new Set(id(after));
+  const added = [...b].filter((x) => !a.has(x));
+  const removed = [...a].filter((x) => !b.has(x));
+  if (added.length === 1 && removed.length === 0) {
+    return { add: (after || []).find((k) => pubkeyXOnly(k) === added[0]) };
+  }
+  if (removed.length === 1 && added.length === 0) {
+    return { remove: (before || []).find((k) => pubkeyXOnly(k) === removed[0]) };
+  }
+  return null;
+}
 
 const TYPES = Federation.MESSAGE_TYPES;
 const ALREADY_KNOWN = /already in (block chain|utxo set|mempool)|txn-already-known|txn-already-in-mempool|txn-same-nonwitness-data-in-mempool/i;
@@ -98,6 +137,29 @@ class GroupWallets extends EventEmitter {
    *   or a signer has no cosigner key yet
    */
   descriptor (group) {
+    const built = this._builtDescriptor(group);
+    if (!built) return null;
+    const stored = this.store.all('groupfederations')
+      .filter((r) => r && r.groupId === group.id && r.descriptor)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const previous = stored[0] && stored[0].descriptor;
+    if (!previous || Federation.descriptorId(previous) === Federation.descriptorId(built)) return built;
+    const change = oneKeyChange(previous.validators, built.validators);
+    if (!change) return built;
+    const next = Federation.successor(previous, Object.assign({ threshold: built.threshold }, change));
+    if (Federation.descriptorId(next.descriptor) !== Federation.descriptorId(built)) {
+      throw new Error('group wallet descriptor does not match the federation successor');
+    }
+    return next.descriptor;
+  }
+
+  /**
+   * Descriptor from the current signers, before the successor check.
+   * @param {Object} group
+   * @returns {Object|null}
+   * @private
+   */
+  _builtDescriptor (group) {
     const signers = this._signers(group);
     if (!signers.length || this.missingCosigners(group).length) return null;
     const keys = signers.map((v) => this.cosignerOf(group, v));
@@ -120,10 +182,70 @@ class GroupWallets extends EventEmitter {
     const id = Federation.descriptorId(descriptor);
     let record = this.store.get('groupfederations', id);
     if (!record) {
-      record = { id, groupId: group.id, descriptor, createdAt: new Date().toISOString() };
+      const previous = this._latestFederation(group.id);
+      const change = previous ? oneKeyChange(previous.descriptor.validators, descriptor.validators) : null;
+      record = {
+        id,
+        groupId: group.id,
+        descriptor,
+        createdAt: new Date().toISOString(),
+        supersedes: change ? previous.id : null,
+        announcedBy: []
+      };
+      const heard = this.store.get('groupmemberships', id);
+      if (heard && heard.supersedes === record.supersedes) {
+        record.announcedBy = (heard.announcedBy || []).slice();
+        this.store.put('groupmemberships', id, Object.assign({}, heard, { status: 'confirmed' }));
+      }
       this.store.put('groupfederations', id, record);
+      if (change) record = this._announceMembership(previous, record, change);
     }
     return Object.assign({}, record, { address: Federation.vaultForDescriptor(descriptor).address });
+  }
+
+  /**
+   * Latest federation stored for a group.
+   * @param {string} groupId
+   * @returns {Object|null}
+   * @private
+   */
+  _latestFederation (groupId) {
+    return this.store.all('groupfederations')
+      .filter((r) => r && r.groupId === groupId && r.descriptor)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0] || null;
+  }
+
+  /**
+   * Tell the other members about a one-key signer change: a
+   * `FederationMembership` signed by this node's key, when that key is a
+   * signer of the federation being replaced.
+   * @param {Object} previous Stored federation being replaced
+   * @param {Object} record New federation record
+   * @param {{ add: string }|{ remove: string }} change
+   * @returns {Object} record, with this node in `announcedBy` when sent
+   * @private
+   */
+  _announceMembership (previous, record, change) {
+    const key = this._localKey();
+    const self = key ? pubkeyXOnly(key.pubkey) : null;
+    if (!self || !Federation.isValidator(previous.descriptor, self)) return record;
+    let body;
+    try {
+      body = Federation.membershipMessage(Object.assign({
+        descriptor: previous.descriptor,
+        threshold: record.descriptor.threshold
+      }, change));
+    } catch (err) {
+      this.emit('warning', `[GROUP-WALLETS] membership for ${record.id} not built: ${err.message}`);
+      return record;
+    }
+    if (body.federationId !== record.id) return record;
+    this._publish(body);
+    const next = Object.assign({}, record, {
+      announcedBy: [...new Set([...(record.announcedBy || []), self])]
+    });
+    this.store.put('groupfederations', record.id, next);
+    return next;
   }
 
   /**
@@ -154,13 +276,22 @@ class GroupWallets extends EventEmitter {
   wallet (group, viewer = null) {
     const current = this.federation(group);
     const rows = this._federationRows(group, current);
-    const previous = (current ? rows.slice(1) : rows).map((r) => ({
-      federationId: r.id,
-      address: r.address,
-      threshold: r.descriptor.threshold,
-      keys: r.descriptor.validators.slice(),
-      createdAt: r.createdAt
-    }));
+    const currentKeys = current ? current.descriptor.validators : [];
+    const previous = (current ? rows.slice(1) : rows).map((r) => {
+      const removed = (r.descriptor.validators || []).filter((k) => !currentKeys.some((c) => pubkeyXOnly(c) === pubkeyXOnly(k)));
+      return {
+        federationId: r.id,
+        address: r.address,
+        threshold: r.descriptor.threshold,
+        keys: r.descriptor.validators.slice(),
+        validators: r.descriptor.validators.slice(),
+        descriptor: r.descriptor,
+        createdAt: r.createdAt,
+        spendableWithoutRemoved: removed.length
+          ? spendableWithout(r.descriptor, removed)
+          : null
+      };
+    });
     const viewerCosigner = viewer ? this.cosignerOf(group, viewer) : null;
     const viewerKey = viewerCosigner ? pubkeyXOnly(viewerCosigner) : null;
     if (!current) {
@@ -176,6 +307,7 @@ class GroupWallets extends EventEmitter {
         viewerIsSigner: false,
         viewerKey,
         previous,
+        pendingMemberships: this.pendingMemberships(group.id),
         note: this._signers(group).length
           ? `Waiting for ${missing.length} signer(s) to unlock GoonCitizen, which shares their wallet key with the group.`
           : 'group has no signers'
@@ -195,6 +327,9 @@ class GroupWallets extends EventEmitter {
       missingCosigners: [],
       viewerIsSigner: !!viewerCosigner && Federation.isValidator(d, viewerCosigner),
       viewerKey,
+      supersedes: current.supersedes || null,
+      announcedBy: Array.isArray(current.announcedBy) ? current.announcedBy.slice() : [],
+      pendingMemberships: this.pendingMemberships(group.id),
       previous
     };
   }
@@ -328,6 +463,7 @@ class GroupWallets extends EventEmitter {
    */
   async receive (body, signer) {
     if (!Federation.isMessage(body) || !signer) return false;
+    if (body.type === TYPES.membership) return this._onMembership(body, signer);
     const record = this._knownFederation(String(body.federationId || '').toLowerCase());
     if (!record) return false;
     const from = Federation.verifySender(record.descriptor, body, signer);
@@ -341,6 +477,70 @@ class GroupWallets extends EventEmitter {
       default:
     }
     return true;
+  }
+
+  /**
+   * A signer of an earlier federation announced its successor. Verified
+   * against `Federation.successor`; it becomes this group's federation only
+   * once this node's own signer set agrees, so one signer cannot move the
+   * vault by announcing a change the group never made.
+   * @param {Object} body `FederationMembership`
+   * @param {string} signer verified frame author (a cosigner key)
+   * @returns {boolean} true when the message was for one of our group federations
+   * @private
+   */
+  _onMembership (body, signer) {
+    const previous = this._knownFederation(String(body.superseded || '').toLowerCase());
+    if (!previous) return false;
+    const next = Federation.verifyMembership(previous.descriptor, body, signer);
+    const from = pubkeyXOnly(signer);
+    const stored = this.store.get('groupfederations', next.id);
+    if (stored) {
+      if (stored.groupId === previous.groupId && !(stored.announcedBy || []).includes(from)) {
+        this.store.put('groupfederations', next.id, Object.assign({}, stored, {
+          announcedBy: [...(stored.announcedBy || []), from]
+        }));
+      }
+      return true;
+    }
+    const heard = this.store.get('groupmemberships', next.id);
+    const row = {
+      id: next.id,
+      groupId: previous.groupId,
+      supersedes: previous.id,
+      add: next.add,
+      remove: next.remove,
+      threshold: next.descriptor.threshold,
+      announcedBy: [...new Set([...((heard && heard.announcedBy) || []), from])],
+      receivedAt: (heard && heard.receivedAt) || new Date().toISOString(),
+      status: 'pending'
+    };
+    this.store.put('groupmemberships', next.id, row);
+    const group = typeof this.settings.groups === 'function'
+      ? (this.settings.groups() || []).find((g) => g && g.id === previous.groupId)
+      : null;
+    if (group) {
+      try {
+        const current = this.federation(group);
+        if (current && current.id === next.id) return true;
+      } catch (err) {
+        this.emit('warning', `[GROUP-WALLETS] membership ${next.id}: ${err.message}`);
+      }
+    }
+    this.emit('membership', Object.assign({}, row));
+    return true;
+  }
+
+  /**
+   * Signer changes announced by a signer that this node's group state does
+   * not show yet.
+   * @param {string} groupId
+   * @returns {Array<Object>}
+   */
+  pendingMemberships (groupId) {
+    return this.store.all('groupmemberships')
+      .filter((r) => r && r.groupId === groupId && r.status === 'pending')
+      .sort((a, b) => String(b.receivedAt).localeCompare(String(a.receivedAt)));
   }
 
   async _onWithdrawal (record, body, from) {

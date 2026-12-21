@@ -19,7 +19,7 @@
  * signs each request with it (`authorize` gives the `X-Fabric-Request`).
  */
 
-const { normalizeOrigin, readChallenge, signAssertion } = require('@fabric/core/functions/passport');
+const { normalizeOrigin, readChallenge, signAssertion } = require('@fabric/core/types/passport');
 const { accountFromIdentity } = require('./identity');
 
 /** `@fabric/http` peer-session client, when the installed version has it. */

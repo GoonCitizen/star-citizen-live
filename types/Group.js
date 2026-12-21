@@ -4,12 +4,18 @@
  * Group — a member-created unit backed by a k-of-n Schnorr multisig of **signers**.
  *
  * `members` = all participants (readers + signers).
- * `validators` = signing federation (proposedPolicy.validators); tip / wallet / threshold.
+ * `validators` = signers' identity keys (proposedPolicy.validators); tip / threshold.
  * Read-only members are in `members` but not `validators`.
+ *
+ * The group's Fabric Federation is the core descriptor
+ * (`Federation.buildDescriptor`) over the signers' cosigner keys, built by
+ * `services/GroupWallets#descriptor`. Identity keys never hold funds, so this
+ * type only checks k-of-n identity attestations, with core's stateless
+ * federation-witness verifier.
  */
 
 const crypto = require('crypto');
-const Federation = require('@fabric/core/types/federation');
+const Beacon = require('@fabric/core/types/beacon');
 const { pubkeysMatch } = require('../functions/identity');
 
 const PUBKEY_RE = /^0[23][0-9a-f]{64}$/;
@@ -59,7 +65,6 @@ class Group {
     }
     // Wallet cosigner keys `{ <x-only member>: { <network>: record } }`, verified on ingest.
     this.cosigners = (data.cosigners && typeof data.cosigners === 'object') ? data.cosigners : {};
-    this._federation = null;
   }
 
   static isValidPubkey (pubkey) {
@@ -141,29 +146,28 @@ class Group {
     return crypto.createHash('sha256').update(body).digest('hex');
   }
 
-  /** Lazily build the Fabric Federation for the **signer** set. */
-  federation () {
-    if (!this._federation) {
-      const fed = new Federation({});
-      for (const pubkey of this.validators) fed.addMember({ public: pubkey });
-      this._federation = fed;
-    }
-    return this._federation;
-  }
-
   /**
-   * Verify a k-of-n multisignature against **signers** + threshold.
+   * Verify a k-of-n multisignature from the **signers**' identity keys
+   * (BIP340 under core's federation-witness tag).
+   * @param {Object} multiSig `{ message, signatures: { <pubkey>: <hex|Buffer> } }`
+   * @param {number} [threshold] Defaults to the group threshold
+   * @returns {boolean}
    */
   verifyMultiSignature (multiSig, threshold = this.threshold) {
-    if (!multiSig || !multiSig.signatures) return false;
+    if (!multiSig || !multiSig.signatures || multiSig.message == null) return false;
     const signatures = {};
     for (const [pubkey, sig] of Object.entries(multiSig.signatures)) {
       if (!this.isSigner(pubkey)) continue;
-      signatures[pubkey] = Buffer.isBuffer(sig) ? sig : Buffer.from(String(sig), 'hex');
+      signatures[pubkey] = Buffer.isBuffer(sig) ? sig.toString('hex') : String(sig);
     }
-    if (Object.keys(signatures).length < threshold) return false;
+    const need = Number(threshold);
+    if (!Number.isInteger(need) || need < 1 || Object.keys(signatures).length < need) return false;
+    const message = multiSig.message;
+    const buffer = Buffer.isBuffer(message)
+      ? message
+      : Buffer.from(typeof message === 'string' ? message : JSON.stringify(message));
     try {
-      return this.federation().verifyMultiSignature({ message: multiSig.message, signatures }, threshold) === true;
+      return Beacon.verifyFederationWitnessOnMessage(buffer, { signatures }, this.validators, need, 'schnorr') === true;
     } catch (error) {
       return false;
     }

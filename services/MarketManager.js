@@ -131,7 +131,7 @@ class MarketManager extends EventEmitter {
       channels: channels || undefined,
       pay: async (session) => {
         const btc = self._btc();
-        if (!btc) throw new Error('Hub Bitcoin wallet disabled (settings.bitcoin.enable)');
+        if (!btc) throw new Error('The Bitcoin wallet is turned off on this Fabric node.');
         const result = await hubBitcoinProxy.sendHubPayment(btc, {
           to: session.paymentAddress,
           amountSats: session.amountSats,

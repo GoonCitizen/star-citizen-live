@@ -40,6 +40,8 @@ const ALLOWED_KEYS = [
   'snapshotIntervalSeconds', // capture cadence (default 10, min 2)
   'snapshotAutoPurge',       // delete oldest snapshots beyond the disk cap (default true)
   'snapshotMaxMB',           // disk cap for the snapshot library (default 256 MB)
+  'nodeSetup',               // node operator setup: { version, configuredAt, skippedAt, preset } (functions/nodeSetup.js)
+  'telemetry',               // SC 5.0 game telemetry: { acceptedAt, disclosureVersion, address, journal, promptDismissedAt } (passphrase → telemetry.secrets.json)
   'notifyDesktop',           // master toggle for desktop/OS notifications (default true)
   'notifyChatGlobal',        // notify on new global chat messages (default true)
   'notifyChatGroups',        // notify on new group chat messages (default true)
@@ -217,6 +219,12 @@ function putSetting (store, key, value) {
   }
   if (key === 'voice') {
     next = sanitizeVoiceSettings(next);
+  }
+  if (key === 'nodeSetup') {
+    next = require('./nodeSetup').sanitizeSetupRecord(next);
+  }
+  if (key === 'telemetry') {
+    next = require('./scTelemetryConfig').sanitizeTelemetrySettings(next);
   }
   store.put('settings', key, { id: key, value: next });
   return loadSettings(store);

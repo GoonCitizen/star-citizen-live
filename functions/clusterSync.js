@@ -266,7 +266,7 @@ function collectionFromMessage (message) {
 function collectionFromMessages (messages) {
   const list = Array.isArray(messages) ? messages.filter(Boolean) : [];
   if (!list.length) return null;
-  const col = require('./fabricMessageCollection');
+  const col = require('@fabric/core/types/block').messages;
   const collection = col.createCollection();
   const result = col.ingestMany(collection, list);
   if (!result || result.accepted < 1) return null;
@@ -303,7 +303,7 @@ function shareToCollection (share, opts = {}) {
  * @returns {Array<{ share: object, author: string|null, hash: string|null }>}
  */
 function replayShareCollection (doc) {
-  const col = require('./fabricMessageCollection');
+  const col = require('@fabric/core/types/block').messages;
   let collection = doc;
   if (doc && Array.isArray(doc.messages) && doc.type === col.COLLECTION_TYPE) {
     collection = col.fromJSON(doc);
