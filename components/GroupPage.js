@@ -17,7 +17,6 @@ const { JoinVoiceButton } = require('./ActiveVoicePanel');
 const GroupFabricInspector = require('./GroupFabricInspector');
 const RegisterEventLog = require('./RegisterEventLog');
 const GroupBitcoinPanel = require('./GroupBitcoinPanel');
-const { setAppHash } = require('../functions/appHash');
 const {
   shareClipboardText,
   shareNotice
@@ -35,6 +34,7 @@ const groupPresence = require('../functions/groupPresence');
 const GroupComposition = require('./GroupComposition');
 const GroupContractSummary = require('./GroupContractSummary');
 const StarMap = require('./StarMap');
+const Intel = require('./Intel');
 
 const BASE = '/services/star-citizen';
 const ADVANCED_MODE_KEY = 'gooncitizen.advancedMode';
@@ -566,7 +566,7 @@ class GroupPage extends React.Component {
         !list.length
           ? React.createElement('p', { style: { color: 'var(--muted)', fontSize: 13, margin: 0 } },
             canCreate
-              ? 'No fleets on this group yet. Create one here, or share an existing roster from Fleets.'
+              ? 'No fleets on this group yet. Create one here, or share an existing roster from Groups → Fleets.'
               : 'No fleets shared to this group yet.')
           : list.map((f) => React.createElement('div', {
             key: f.fleetId || f.id,
@@ -590,7 +590,8 @@ class GroupPage extends React.Component {
               style: { padding: '4px 10px', fontSize: 12 },
               onClick: () => {
                 const id = f.fleetId || f.id;
-                setAppHash('fleet', id ? { id } : {});
+                // This page is not the dashboard, so the address alone opens nothing.
+                window.location.href = '/#fleet' + (id ? '?id=' + encodeURIComponent(id) : '');
               }
             }, 'Open')
           ))
@@ -968,6 +969,7 @@ class GroupPage extends React.Component {
           this.renderCreatorSettings(),
           this.renderWallet(),
           this.renderFleets(),
+          this.renderIntel(),
           this.renderChat(),
           this.renderApplications(),
           this.renderProposals(),
@@ -1012,6 +1014,15 @@ class GroupPage extends React.Component {
         })
       )
     );
+  }
+
+  renderIntel () {
+    const g = this.state.group;
+    if (g.role !== 'member' && g.role !== 'creator') return null;
+    return React.createElement('div', { className: 'gpage-panel' },
+      React.createElement('h2', null, 'Intel'),
+      React.createElement('div', { className: 'body' },
+        React.createElement(Intel, { key: g.id, scope: { group: { id: g.id, name: g.name } } })));
   }
 
   renderFabricInspector () {

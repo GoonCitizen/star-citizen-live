@@ -4,10 +4,16 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 
 require('../helpers/installReactStub');
-const { textOf, findType } = require('../helpers/reactTree');
+const { textOf, findType, findByClass } = require('../helpers/reactTree');
 
 const buttons = (tree, label) => findType(tree, 'button').filter((b) => textOf(b).trim().endsWith(label));
 const Wallet = require('../../components/Wallet');
+const Treasuries = require('../../components/Treasuries');
+const Missions = require('../../components/Missions');
+const ShipPicker = require('../../components/ShipPicker');
+const LocationPicker = require('../../components/LocationPicker');
+const { pickBalanceSats } = require('../../functions/personalWallet');
+const { notificationTarget } = require('../../functions/groupJoinFlow');
 const GroupBitcoinPanel = require('../../components/GroupBitcoinPanel');
 const BitcoinWalletPanel = require('../../components/BitcoinWalletPanel');
 const WalletConstruct = require('../../components/WalletConstruct');
@@ -16,72 +22,115 @@ const Dashboard = require('../../components/Dashboard');
 const ME = '02' + 'ab'.repeat(32);
 const ADDR = 'bcrt1qgroupaddr00000000000000000000000000000';
 
-describe('Wallet tab', () => {
-  it('shows Hub Bitcoin, escrow backend, and empty group/escrow copy', () => {
-    const page = new Wallet({
-      identityPubkey: ME,
-      pubkey: ME,
-      bitcoinEnable: true
-    });
-    page.state.loading = false;
-    page.state.wallet = {
-      mode: 'ledger',
-      network: 'regtest',
-      feeSats: 10,
-      escrows: [],
-      bitcoin: { enable: true, network: 'regtest' }
-    };
-    page.state.groups = [];
-    const tree = page.render();
-    const text = textOf(tree);
-    assert.strictEqual(findType(tree, BitcoinWalletPanel).length, 1);
-    assert.match(text, /Escrow backend/);
-    assert.match(text, /Alliance treasury/);
-    assert.match(text, /federation vault/);
-    assert.match(text, /Mission escrows/);
-    assert.match(text, /No groups yet/);
-    assert.match(text, /No escrows yet/);
-    assert.match(text, /ledger/);
-  });
-
-  it('embeds a group Bitcoin panel when a group wallet is loaded', () => {
-    const page = new Wallet({
-      identityPubkey: ME,
-      pubkey: ME,
-      bitcoinEnable: true
-    });
-    page.state.loading = false;
-    page.state.wallet = { mode: 'ledger', network: 'regtest', escrows: [], bitcoin: { enable: true } };
-    page.state.groups = [{
-      id: 'group-1',
-      name: 'Salvage Wing',
-      creator: ME,
-      members: [ME, '02' + 'cd'.repeat(32)],
-      threshold: 2
-    }];
-    page.state.groupWallets = {
-      'group-1': {
-        groupId: 'group-1',
-        address: ADDR,
-        mode: 'federation',
-        threshold: 2,
-        keys: [ME, '02' + 'cd'.repeat(32)],
-        balanceSats: 2500,
-        bitcoinEnable: true
-      }
-    };
-    const tree = page.render();
-    assert.match(textOf(tree), /Salvage Wing/);
-    assert.strictEqual(findType(tree, GroupBitcoinPanel).length, 1);
-  });
-
-  it('is on the Dashboard Wallet tab when Bitcoin is enabled', () => {
+describe('Personal wallet', () => {
+  const dashboard = (state) => {
     const dash = new Dashboard({});
-    dash.state.tab = 'wallet';
-    dash.state.online = true;
-    dash.state.bitcoinEnable = true;
-    const tree = dash.render();
-    assert.strictEqual(findType(tree, Wallet).length, 1);
+    Object.assign(dash.state, { online: true, status: 'ok', bitcoinEnable: true, identityPubkey: ME, showIdFlyout: true }, state);
+    return dash;
+  };
+  const balance = (dash) => findByClass(dash.renderIdentityFlyout(), 'id-wallet');
+
+  it('is its own page, with ways to group treasuries and mission escrows', () => {
+    const [page] = findType(dashboard({ tab: 'wallet' }).render(), Wallet);
+    const tree = Wallet(page.props);
+    assert.strictEqual(findType(tree, BitcoinWalletPanel).length, 1);
+    assert.deepStrictEqual(findType(tree, 'a').map((n) => n.props.href), ['#treasuries', '#missions?view=escrows']);
+  });
+
+  it('opens from the balance in the identity flyout, not from the menu', () => {
+    const dash = dashboard({ tab: 'missions', bitcoinNetwork: 'signet' });
+    const menu = findType(findByClass(dash.render(), 'tabs')[0], 'button').map((n) => textOf(n).trim());
+    assert.ok(!menu.includes('Wallet') && !menu.includes('Treasuries'), menu.join());
+    assert.match(textOf(balance(dash)[0]), /signet.*Loading/);
+    dash.state.walletBalance = { identityPubkey: ME, sats: 1234567 };
+    assert.match(textOf(balance(dash)[0]), /1,234,567 sats/);
+    dash.state.walletBalance = { identityPubkey: ME, sats: null };
+    assert.match(textOf(balance(dash)[0]), /Unavailable/);
+    dash.state.walletBalance = { identityPubkey: 'someone else', sats: 5 };
+    assert.match(textOf(balance(dash)[0]), /Loading/, 'never another identity’s balance');
+    const { history } = global;
+    global.history = { replaceState () {} };
+    try { balance(dash)[0].props.onClick(); } finally { global.history = history; }
+    assert.strictEqual(dash.state.tab, 'wallet');
+    assert.strictEqual(dash.state.showIdFlyout, false);
+  });
+
+  it('shows no balance when Bitcoin is off, in Offline Mode, or without an identity', () => {
+    for (const state of [{ bitcoinEnable: false }, { offlineMode: true }, { identityPubkey: null }]) {
+      assert.strictEqual(balance(dashboard(state)).length, 0, JSON.stringify(state));
+    }
+  });
+
+  it('keeps every presence control in the flyout', () => {
+    const tree = dashboard({ tab: 'home' }).renderIdentityFlyout();
+    assert.strictEqual(findType(tree, ShipPicker).length, 1);
+    assert.deepStrictEqual(findType(tree, LocationPicker).map((n) => n.props.label), ['Location', 'Destination']);
+    assert.deepStrictEqual(findType(tree, 'option').map((n) => n.props.value), ['auto', 'online', 'offline']);
+    assert.strictEqual(findType(tree, 'input').length, 1);
+    for (const label of ['Set', 'My profile', 'Devices', 'Identity…']) assert.strictEqual(buttons(tree, label).length, 1, label);
+  });
+
+  it('reads a balance from each shape a Hub answers with', () => {
+    assert.strictEqual(pickBalanceSats({ balanceSats: 5 }), 5);
+    assert.strictEqual(pickBalanceSats({ wallet: { confirmedSats: 6 } }), 6);
+    assert.strictEqual(pickBalanceSats({ balance: 0.0001 }), 10000);
+    assert.strictEqual(pickBalanceSats({ summary: { trusted: 0.5 } }), 50000000);
+    assert.strictEqual(pickBalanceSats({}), null);
+  });
+});
+
+describe('Group treasuries', () => {
+  it('shows every group vault, inside Groups', () => {
+    const page = new Treasuries({ bitcoinEnable: true });
+    Object.assign(page.state, {
+      loading: false,
+      groups: [{ id: 'group-1', name: 'Salvage Wing', members: [ME, '02' + 'cd'.repeat(32)], threshold: 2 }],
+      wallets: { 'group-1': { groupId: 'group-1', address: ADDR, mode: 'federation', threshold: 2, keys: [ME], balanceSats: 2500, bitcoinEnable: true } }
+    });
+    const tree = page.render();
+    assert.match(textOf(tree), /Salvage Wing.*2-of-2.*federation.*2,500 sats/);
+    assert.strictEqual(findType(tree, GroupBitcoinPanel).length, 1);
+    page.state.groups = [];
+    assert.match(textOf(page.render()), /No groups yet/);
+
+    const dash = new Dashboard({});
+    Object.assign(dash.state, { online: true, status: 'ok', tab: 'treasuries' });
+    assert.strictEqual(findType(dash.render(), Treasuries).length, 1);
+    assert.deepStrictEqual(findType(findByClass(dash.render(), 'group-views')[0], 'button').map((n) => textOf(n)), ['Groups', 'Fleets', 'Treasuries']);
+  });
+});
+
+describe('Mission escrows', () => {
+  it('lists every escrow with the payout backend, cancelled missions included', () => {
+    const page = new Missions({});
+    const escrow = (status) => ({ status, amountSats: 900, threshold: 1, keys: [ME], network: 'regtest', mode: 'bitcoin', address: ADDR });
+    Object.assign(page.state, {
+      loading: false,
+      missions: [
+        { id: 'm1', title: 'Paid escort', status: 'open', escrow: escrow('pending') },
+        { id: 'm2', title: 'Dropped haul', status: 'cancelled', escrow: escrow('pending') },
+        { id: 'm3', title: 'No reward', status: 'open' }
+      ],
+      sourceFilter: 'escrow',
+      backend: { mode: 'ledger', network: 'regtest', feeSats: 10 }
+    });
+    const text = textOf(page.render());
+    assert.match(text, /Escrows \(2\)/);
+    assert.match(text, /Paid escort/);
+    assert.match(text, /Dropped haul/);
+    assert.doesNotMatch(text, /No reward/);
+    assert.match(text, /Payouts\s+ledger.*network\s+regtest.*fee\s+10 sats.*not held on-chain/);
+    assert.strictEqual(buttons(page.render(), 'Copy').length, 2);
+    page.state.backend = { mode: 'disabled', network: null, feeSats: null };
+    assert.match(textOf(page.render()), /Payouts\s+off.*turned off/);
+    assert.doesNotMatch(textOf(page.render()), /Rewards are locked/);
+    page.state.sourceFilter = 'all';
+    assert.doesNotMatch(textOf(page.render()), /Payouts\s+off/);
+  });
+
+  it('opens the mission from an escrow or payout notice', () => {
+    assert.deepStrictEqual(notificationTarget({ kind: 'WalletPayout', refs: { missionId: 'm1' } }), { href: '/missions/m1' });
+    assert.deepStrictEqual(notificationTarget({ kind: 'WalletPayout' }), { hash: 'wallet' });
   });
 });
 

@@ -13,6 +13,7 @@
  *   /locations/:slug      → wiki location + local player reports
  *   /collections/:kind/:id → other search hits (notes, guilds, channels, Fabric AMP, …)
  *   /wallet/construct     → advanced Hub-wallet transaction constructor
+ *   /#card?name=…         → one card alone in a popped-out window
  */
 
 const React = require('react');
@@ -25,6 +26,7 @@ const CollectionRecord = require('../components/CollectionRecord');
 const FilePage = require('../components/FilePage');
 const LocationPage = require('../components/LocationPage');
 const WalletConstruct = require('../components/WalletConstruct');
+const PopOutCard = require('../components/PopOutCard');
 const { warnBrowserConsole } = require('../functions/consoleDangerWarning');
 
 warnBrowserConsole();
@@ -37,8 +39,10 @@ function renderDashboard (el) {
   const fileId = FilePage.idFromLocation();
   const locationSlug = LocationPage.slugFromLocation();
   const walletConstruct = WalletConstruct.fromLocation();
+  const card = window.location.pathname === '/' ? PopOutCard.fromLocation() : null;
   let page = React.createElement(Dashboard, null);
-  if (groupKey) page = React.createElement(GroupPage, { pathKey: groupKey });
+  if (card) page = React.createElement(PopOutCard, { card });
+  else if (groupKey) page = React.createElement(GroupPage, { pathKey: groupKey });
   else if (profileKey) page = React.createElement(ProfilePage, { pubkey: profileKey });
   else if (missionId) page = React.createElement(MissionPage, { missionId });
   else if (fileId) page = React.createElement(FilePage, { fileId });

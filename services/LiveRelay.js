@@ -112,6 +112,10 @@ const FEED_STORE_CACHE_MS = 8000;
 const FOLD_YIELD_EVERY = 200;
 const localGroups = require('../functions/localGroups');
 const identityNotes = require('../functions/identityNotes');
+const intel = require('../functions/intel');
+const CalendarManager = require('./CalendarManager');
+const contactBook = require('../functions/contacts');
+const { overlayStance } = require('../functions/contactStanding');
 const deviceDataSync = require('../functions/deviceDataSync');
 const clusterSync = require('../functions/clusterSync');
 const clusterMesh = require('../functions/clusterMesh');
@@ -126,6 +130,7 @@ const {
 } = require('../functions/fabricMessageLog');
 const starjumpFleet = require('../functions/starjumpFleet');
 const shipCatalog = require('../functions/shipCatalog');
+const knowledge = require('../functions/knowledge');
 const locationCatalog = require('../functions/locationCatalog');
 const locationReports = require('../functions/locationReports');
 const starmapLayout = require('../functions/starmapLayout');
@@ -488,11 +493,16 @@ class StarCitizenService extends EventEmitter {
       }
     }
     this._wireRegisterInbox();
+    this.calendarManager = new CalendarManager(this._calendarHost());
 
     // Chat: Hub-style ChatMessage records — global channel + one per group.
     // Global posts use P2P_CHAT_MESSAGE; group posts use GroupChat CONTRACT_MESSAGE.
     const ChatManager = require('../services/ChatManager');
     this.chatManager = new ChatManager({ store: this.registerStore, groupManager: this.groupManager });
+
+    const ChatSync = require('../services/ChatSync');
+    this.chatSync = new ChatSync(this._chatSyncHost());
+    this._lateAcks = Promise.resolve();
 
     // Document market: ranked chunk index + local provider telemetry (core DocumentBook).
     const MarketManager = require('../services/MarketManager');
@@ -672,8 +682,6 @@ class StarCitizenService extends EventEmitter {
     this._pendingHistoricalShare = false;
     this._corpusCache = null;
     this._analyticsCache = null;
-    this._discordFeedKeys = [];
-    this._discordFeedKeysAt = 0;
     this._inboxFeedCache = { at: 0, rows: [] };
     // Gossip Chain of Blocks (D-018, consensus=gossip): union-mergeable firehose; history.json remains the fold.
     this.eventChain = eventChain.available
@@ -2369,6 +2377,20 @@ class StarCitizenService extends EventEmitter {
       });
     } catch (_) { notes = []; }
 
+    let intelRecords = [];
+    try {
+      intelRecords = this.registerStore
+        ? intel.listRecords(this.registerStore, {
+          viewer,
+          enforcePrivacy: serverMode,
+          groupIds: serverMode ? this._viewerGroupIds(viewer) : []
+        })
+        : [];
+    } catch (_) { intelRecords = []; }
+
+    let events = [];
+    try { events = this.calendarManager.upcoming({ actor: viewer, trusted: !serverMode }); } catch (_) { events = []; }
+
     let fleets = [];
     try { fleets = this.listFleets({ scope: 'all' }) || []; } catch (_) { fleets = []; }
 
@@ -2424,7 +2446,9 @@ class StarCitizenService extends EventEmitter {
       snapshots,
       playtimes,
       documents,
-      locations: locationCatalog.listLocations()
+      locations: locationCatalog.listLocations(),
+      intel: intelRecords,
+      events
     };
   }
 
@@ -3385,21 +3409,9 @@ class StarCitizenService extends EventEmitter {
           chat = chat.concat(more);
         }
         // Discord bridged threads are not in channelsFor — fold them into logs.
-        const now = Date.now();
-        if (!this._discordFeedKeys || (now - this._discordFeedKeysAt) >= FEED_STORE_CACHE_MS) {
-          const discordKeys = new Set();
-          try {
-            const rows = this.registerStore ? (this.registerStore.all('chatmessages') || []) : [];
-            for (const m of rows) {
-              if (m && String(m.channel || '').indexOf('discord:') === 0) {
-                discordKeys.add(m.channel);
-              }
-            }
-          } catch (_) { /* optional */ }
-          this._discordFeedKeys = [...discordKeys];
-          this._discordFeedKeysAt = now;
-        }
-        for (const key of this._discordFeedKeys) {
+        const discordKeys = Array.from(this.chatManager._byChannel().keys())
+          .filter((key) => key.indexOf('discord:') === 0);
+        for (const key of discordKeys) {
           const more = this.chatManager.list(key, { limit: 40 });
           chat = chat.concat(more);
         }
@@ -3947,7 +3959,7 @@ class StarCitizenService extends EventEmitter {
    * @param {string} slug
    * @returns {object|null}
    */
-  _locationRecord (slug) {
+  _locationRecord (slug, intelPrivacy) {
     const loc = locationCatalog.resolveLocation(slug);
     if (!loc) return null;
     const reports = locationReports.summarize(this.registerStore, loc.slug, { limit: 40 });
@@ -3959,7 +3971,10 @@ class StarCitizenService extends EventEmitter {
       href: '/locations/' + encodeURIComponent(loc.slug),
       mapSystem: loc.system || 'STANTON',
       reports,
-      online: locationReports.onlineAt(roster, loc.slug)
+      online: locationReports.onlineAt(roster, loc.slug),
+      intel: this.registerStore
+        ? intel.summarizeLocation(this.registerStore, loc.slug, intelPrivacy || {})
+        : null
     };
   }
 
@@ -7140,7 +7155,7 @@ class StarCitizenService extends EventEmitter {
 
   _updateIdentityNote (id, opts, actor) {
     const prev = identityNotes.getNote(this.registerStore, id);
-    if (prev && actor && prev.author !== actor && prev.author !== 'local') {
+    if (prev && actor && !identityNotes.isAuthor(prev, actor)) {
       const err = new Error('forbidden: not the note author');
       err.code = 'FORBIDDEN';
       throw err;
@@ -7174,7 +7189,7 @@ class StarCitizenService extends EventEmitter {
       err.code = 'FORBIDDEN';
       throw err;
     }
-    if (this.settings.mode === 'server' && prev.author !== actor && prev.author !== 'local') {
+    if (this.settings.mode === 'server' && !identityNotes.isAuthor(prev, actor)) {
       const err = new Error('forbidden: not the note author');
       err.code = 'FORBIDDEN';
       throw err;
@@ -7204,7 +7219,13 @@ class StarCitizenService extends EventEmitter {
       err.code = 'FORBIDDEN';
       throw err;
     }
-    if (this.settings.mode === 'server' && prev.author !== actor && prev.author !== 'local') {
+    if (prev.inbound === true) {
+      const err = new Error('forbidden: not the note author');
+      err.code = 'FORBIDDEN';
+      throw err;
+    }
+    let published = false;
+    if (this.settings.mode === 'server' && !identityNotes.isAuthor(prev, actor)) {
       const err = new Error('forbidden: not the note author');
       err.code = 'FORBIDDEN';
       throw err;
@@ -7236,6 +7257,7 @@ class StarCitizenService extends EventEmitter {
             kind: identityNotes.SHARE_TYPE,
             object: payload
           });
+          published = true;
         } catch (e) {
           this.emit('warning', '[LiveRelay] NoteShare group publish failed:', e && e.message);
         }
@@ -7243,12 +7265,166 @@ class StarCitizenService extends EventEmitter {
     } else if (this.fabricNetwork) {
       try {
         await this.fabricNetwork.publishNoteShare(payload);
+        published = true;
       } catch (e) {
         this.emit('warning', '[LiveRelay] NoteShare peer publish failed:', e && e.message);
       }
     }
     this._appendInbox(registerInbox.entryFromIdentityNote(note, 'share', actor));
-    return { note, payload };
+    return { note, payload, published };
+  }
+
+  /**
+   * Notes the request may read. A subject covers every key of that person
+   * (linked signers, linked Discord user).
+   * @param {http.IncomingMessage} req
+   * @param {object} [opts] `identityNotes.listNotes` options
+   * @returns {object[]}
+   */
+  _notesForRequest (req, opts = {}) {
+    const remote = this._enforceRemoteAuth(req);
+    const viewer = this._requestViewer(req);
+    const query = Object.assign({}, opts, {
+      viewer,
+      enforcePrivacy: !!remote,
+      groupIds: remote ? this._viewerGroupIds(viewer) : []
+    });
+    if (query.subject) {
+      query.subjects = this._personKeys()(query.subject);
+      delete query.subject;
+    }
+    return this._listIdentityNotes(query);
+  }
+
+  // ---- Contacts: group members, peers, and personal standings ----
+
+  /**
+   * Lookup of every key one person uses: linked signers (mutual identity
+   * grants) and the Discord user linked to any of them.
+   * @returns {function(string): string[]}
+   */
+  _personKeys () {
+    const byPubkey = new Map();
+    const byDiscord = new Map();
+    for (const link of discordIdentityLink.sanitizeLinks(this._discordIdentityLinks)) {
+      const discord = localGroups.canonicalActor('discord:' + link.discordUserId);
+      const fabric = localGroups.canonicalActor(link.pubkey);
+      if (!discord || !fabric) continue;
+      byPubkey.set(fabric, discord);
+      byDiscord.set(discord, fabric);
+    }
+    return (value) => {
+      const actor = localGroups.canonicalActor(value);
+      if (!actor) return [];
+      const fabric = actor.indexOf('discord:') === 0 ? byDiscord.get(actor) : actor;
+      if (!fabric) return [actor];
+      const keys = new Set([actor, fabric]);
+      if (this.identityCluster && this.identityCluster.compressedOf(fabric)) {
+        for (const key of this.identityCluster.clusterOf(fabric)) keys.add(key);
+      }
+      for (const key of Array.from(keys)) if (byPubkey.has(key)) keys.add(byPubkey.get(key));
+      return Array.from(keys);
+    };
+  }
+
+  /** Fabric identities this node knows from its peer list and the mesh. */
+  _knownPeople () {
+    const people = [];
+    for (const peer of this._peersWithStatus()) {
+      if (peer.pubkey) people.push({ pubkey: peer.pubkey, nickname: peer.alias || peer.label, connected: peer.connected, online: peer.connected });
+    }
+    for (const [pubkey, row] of Object.entries(this.getPresenceRoster())) {
+      people.push({ pubkey, nickname: row.nickname, online: row.online, ship: row.ship, statusText: row.statusText });
+    }
+    for (const [pubkey, profile] of Object.entries(this._peerProfilesByPubkey || {})) {
+      people.push({ pubkey, nickname: profile && profile.nickname, scHandle: profile && profile.scHandle });
+    }
+    for (const [pubkey, nickname] of Object.entries(this._peerAliasByPubkey || {})) {
+      people.push({ pubkey, nickname });
+    }
+    return people;
+  }
+
+  /**
+   * One row per person for the requesting operator.
+   * @param {http.IncomingMessage} req
+   * @param {string} [include] always return this person, listed or not
+   * @returns {object[]}
+   */
+  _listContacts (req, include) {
+    const viewer = this._requestViewer(req);
+    const catalog = (this._discordCatalogCache && this._discordCatalogCache.data) || null;
+    return contactBook.buildContacts({
+      include,
+      self: viewer,
+      records: contactBook.listRecords(this.registerStore, {
+        owner: viewer,
+        includeLocal: !this._enforceRemoteAuth(req)
+      }),
+      groups: viewer && this.groupManager ? this.groupManager.groupsFor(viewer) : [],
+      people: this._knownPeople(),
+      notes: this._notesForRequest(req),
+      keysOf: this._personKeys(),
+      nameOf: (actor) => {
+        if (actor.indexOf('discord:') !== 0) return null;
+        return identityActor.discordUserFromCatalog(catalog, actor.slice('discord:'.length)).displayName;
+      }
+    });
+  }
+
+  /**
+   * @param {http.IncomingMessage} req
+   * @param {*} actor
+   * @returns {object} contact row; throws `BAD_REQUEST` for the operator or a bad key
+   */
+  _contactFor (req, actor) {
+    const key = localGroups.canonicalActor(actor);
+    const row = key && this._listContacts(req, key).find((c) => c.aliases.includes(key));
+    if (row) return row;
+    const err = new Error(key
+      ? 'That is your own identity'
+      : 'actor required (discord:<id> or Fabric pubkey)');
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+
+  /**
+   * Set a standing, name, or "added" flag. Stored on this node only.
+   * @param {http.IncomingMessage} req
+   * @param {*} actor
+   * @param {object} patch `{ standing, handle, saved }`
+   * @returns {object} the updated contact row
+   */
+  _putContact (req, actor, patch) {
+    const row = this._contactFor(req, actor);
+    const owner = this._requestViewer(req);
+    contactBook.putRecord(this.registerStore, {
+      owner,
+      actor: row.actor,
+      standing: patch.standing,
+      handle: patch.handle,
+      saved: patch.saved,
+      previous: contactBook.listRecords(this.registerStore, {
+        owner,
+        includeLocal: !this._enforceRemoteAuth(req)
+      }).find((r) => row.aliases.includes(r.actor)) || null
+    });
+    return this._contactFor(req, row.actor);
+  }
+
+  /**
+   * This node operator's standings by key, for the overlay map.
+   * @returns {Map<string, number>}
+   */
+  _operatorStandings () {
+    const out = new Map();
+    const owner = this._identity && this._identity.pubkey;
+    const keysOf = this._personKeys();
+    for (const record of contactBook.listRecords(this.registerStore, { owner, includeLocal: true })) {
+      for (const key of keysOf(record.actor)) if (!out.has(key)) out.set(key, record.standing);
+    }
+    for (const [key, standing] of Array.from(out)) if (standing === null) out.delete(key);
+    return out;
   }
 
   _ingestNoteShare (object, source, meta) {
@@ -7270,11 +7446,272 @@ class StarCitizenService extends EventEmitter {
         return null;
       }
     }
-    const note = identityNotes.ingestShare(this.registerStore, object, source);
+    // A share speaks for whoever signed it, and only its author may revise a note.
+    const sameActor = (a, b) => this.identityCluster.clusterEquals(a, b);
+    const signer = localGroups.canonicalActor(source);
+    const prev = identityNotes.getNote(this.registerStore, raw && (raw.noteId || raw.id));
+    if (prev && signer && (prev.inbound !== true || !sameActor(prev.author, signer))) return null;
+    const signed = signer && !sameActor(raw.author, signer)
+      ? Object.assign({}, raw, { author: signer })
+      : raw;
+    const note = identityNotes.ingestShare(this.registerStore, signed, source);
     if (!note) return null;
     this._appendInbox(registerInbox.entryFromIdentityNote(note, 'share', source));
     this.emit('note:share', { note, source: source || null });
     return note;
+  }
+
+  /** Connections open in bursts; one calendar sync covers them. */
+  _scheduleCalendarSync () {
+    if (this._calendarSyncTimer) return;
+    this._calendarSyncTimer = setTimeout(() => {
+      this._calendarSyncTimer = null;
+      this.calendarManager.sync().catch((e) => this.emit('warning', '[LiveRelay] calendar sync: ' + (e && e.message)));
+    }, 1500);
+    if (this._calendarSyncTimer.unref) this._calendarSyncTimer.unref();
+  }
+
+  /** As above, for chat: after the calendar, so the two do not go out together. */
+  _scheduleChatSync () {
+    if (this._chatSyncTimer) return;
+    this._chatSyncTimer = setTimeout(() => {
+      this._chatSyncTimer = null;
+      try { this.chatSync.sync(); } catch (e) { this.emit('warning', '[LiveRelay] chat sync: ' + (e && e.message)); }
+    }, 2500);
+    if (this._chatSyncTimer.unref) this._chatSyncTimer.unref();
+  }
+
+  /** What services/ChatSync.js needs from this node. */
+  _chatSyncHost () {
+    return {
+      identity: () => this._identity,
+      privateKey: () => identityLib().keyFromIdentity(this._identity),
+      store: () => this.registerStore,
+      groups: () => this.groupManager,
+      chat: () => this.chatManager,
+      connected: () => {
+        const net = this.fabricNetwork;
+        return !!(!this._offlineMode && !this._stopping && net && net.ready && net.status().fabricConnected > 0);
+      },
+      publish: (contractId, type, body) => {
+        try {
+          return this.fabricNetwork.publishChatSync(contractId, type, body);
+        } catch (e) {
+          this.emit('warning', '[LiveRelay] chat sync: ' + (e && e.message));
+          return null;
+        }
+      },
+      receive: (author, object, messageHex, group, older) => this._fabricIngestHandlers().onGroupChat(object, author, {
+        contract: group.contractId, messageHex, origin: 'mesh', late: !older, older
+      }),
+      resend: (record) => this._publishChat(record)
+    };
+  }
+
+  // ---- Calendar: what services/CalendarManager.js needs from this node ----
+
+  _calendarHost () {
+    const { pubkeysMatch } = identityLib();
+    return {
+      store: () => this.registerStore,
+      groups: () => this.groupManager,
+      identity: () => (this._identity && this._identity.pubkey) || null,
+      nickname: () => this._nickname || null,
+      samePerson: (a, b) => String(a) === String(b) || pubkeysMatch(String(a), String(b)),
+      personKeys: () => this._personKeys(),
+      nameOf: (actor) => (this._peerAliasByPubkey && this._peerAliasByPubkey[actor]) || null,
+      publish: async (contractId, share) => {
+        const net = this.fabricNetwork;
+        if (this._offlineMode || !net || !net.ready || !net.status().fabricConnected) return false;
+        try {
+          await net.publishGroupShare(contractId, share);
+          return true;
+        } catch (e) {
+          this.emit('warning', '[LiveRelay] calendar publish failed:', e && e.message);
+          return false;
+        }
+      },
+      notify: (row) => this._appendInbox(row),
+      settle: (matches) => this._resolveInboxWhere(
+        (row) => row.kind === 'EventReminder' && row.status === 'pending' && matches(row.refs),
+        { status: 'info', resolvedAt: new Date().toISOString() }
+      ),
+      discord: () => {
+        const client = !this._offlineMode && this._discordBotReady && this.discordBot && this.discordBot.client;
+        const guilds = client && client.guilds && client.guilds.cache;
+        return guilds ? { token: this.settings.discord.token, guildIds: Array.from(guilds.keys()) } : null;
+      }
+    };
+  }
+
+  /** The requester, and whether they are this computer's own operator. */
+  _calendarViewer (req, remoteAuth) {
+    return { actor: this._requestViewer(req), trusted: !remoteAuth };
+  }
+
+  // ---- Intelligence: location bookmarks, contact reports, intel notes ----
+
+  _intelAuthorError (rec, actor, verb) {
+    if (!rec) {
+      const err = new Error('Intel record not found');
+      err.code = 'NOT_FOUND';
+      return err;
+    }
+    if (rec.inbound) {
+      const err = new Error(`forbidden: shared by another member; you cannot ${verb} it`);
+      err.code = 'FORBIDDEN';
+      return err;
+    }
+    if (actor && rec.author !== actor && rec.author !== 'local') {
+      const err = new Error('forbidden: not the record author');
+      err.code = 'FORBIDDEN';
+      return err;
+    }
+    return null;
+  }
+
+  _intelPrivacy (req, remoteAuth) {
+    const viewer = this._requestViewer(req);
+    return {
+      viewer,
+      enforcePrivacy: !!remoteAuth,
+      groupIds: remoteAuth ? this._viewerGroupIds(viewer) : []
+    };
+  }
+
+  _createIntel (opts, actor) {
+    const rec = intel.createRecord(this.registerStore, Object.assign({}, opts, {
+      author: actor,
+      authorHandle: opts.authorHandle || this._nickname || null
+    }));
+    this.emit('intel:create', { record: rec });
+    return rec;
+  }
+
+  async _updateIntel (id, opts, actor) {
+    const prev = intel.getRecord(this.registerStore, id);
+    // Pin / archive are local view state and allowed on received records too.
+    const localOnly = !!opts && Object.keys(opts).length > 0 &&
+      Object.keys(opts).every((k) => intel.LOCAL_FIELDS.includes(k));
+    if (!(localOnly && prev)) {
+      const err = this._intelAuthorError(prev, actor, 'edit');
+      if (err) throw err;
+    }
+    const rec = intel.updateRecord(this.registerStore, id, opts);
+    if (!localOnly && rec.visibility === 'group' && rec.shareGroupId && !rec.inbound) {
+      await this._publishIntelShare(rec, actor);
+    }
+    this.emit('intel:update', { record: rec });
+    return rec;
+  }
+
+  async _deleteIntel (id, actor) {
+    const prev = intel.getRecord(this.registerStore, id);
+    if (!prev) {
+      const err = new Error('Intel record not found');
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    // A received record may be removed locally; only its author retracts it.
+    if (!prev.inbound) {
+      const err = this._intelAuthorError(prev, actor, 'delete');
+      if (err) throw err;
+    }
+    const rec = intel.deleteRecord(this.registerStore, id);
+    let retracted = false;
+    if (!rec.inbound && rec.visibility === 'group' && rec.shareGroupId) {
+      retracted = await this._publishIntelShare(rec, actor, { retracted: true });
+    }
+    this.emit('intel:delete', { record: rec, retracted });
+    return { record: rec, retracted };
+  }
+
+  async _publishIntelShare (rec, actor, opts = {}) {
+    const gm = this.groupManager;
+    const group = gm && gm.findGroup(rec.shareGroupId);
+    if (!group || !group.contractId || !this.fabricNetwork) return false;
+    const payload = intel.buildSharePayload(rec, {
+      author: actor && actor !== 'local' ? actor : rec.author,
+      groupId: group.id,
+      retracted: opts.retracted === true
+    });
+    try {
+      await this.fabricNetwork.publishGroupShare(group.contractId, {
+        kind: intel.SHARE_TYPE,
+        object: payload
+      });
+      return true;
+    } catch (e) {
+      this.emit('warning', '[LiveRelay] IntelShare group publish failed:', e && e.message);
+      return false;
+    }
+  }
+
+  /**
+   * Share an intel record with a Federation group the actor belongs to.
+   * @param {string} id
+   * @param {object} opts
+   * @param {string} opts.groupId
+   * @param {string} actor
+   * @returns {Promise<object>}
+   */
+  async _shareIntel (id, opts, actor) {
+    const prev = intel.getRecord(this.registerStore, id);
+    const authorErr = this._intelAuthorError(prev, actor, 'share');
+    if (authorErr) throw authorErr;
+    if (!actor || actor === 'local') {
+      const err = new Error('Unlock your identity to share intel');
+      err.code = 'FORBIDDEN';
+      throw err;
+    }
+    const gm = this.groupManager;
+    const group = gm && gm.findGroup(opts && opts.groupId);
+    if (!group) {
+      const err = new Error('Group not found');
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    if (!group.includes(actor)) {
+      const err = new Error('forbidden: members only');
+      err.code = 'FORBIDDEN';
+      throw err;
+    }
+    let rec = intel.markShared(this.registerStore, id, { groupId: group.id });
+    if (rec.author === 'local') {
+      rec = Object.assign({}, rec, { author: actor });
+      this.registerStore.put(intel.COLLECTION, rec.id, rec);
+    }
+    const published = await this._publishIntelShare(rec, actor);
+    this._appendInbox(registerInbox.entryFromIntel(rec, 'share', actor));
+    this.emit('intel:share', { record: rec, groupId: group.id, published });
+    return { record: rec, published };
+  }
+
+  _ingestIntelShare (object, source, meta) {
+    if (!object || !this.registerStore) return null;
+    const raw = object.object != null ? object.object : object;
+    if (!raw || typeof raw !== 'object') return null;
+    const { pubkeysMatch } = identityLib();
+    // The signer must be the record's author.
+    if (source && raw.author && !pubkeysMatch(String(source), String(raw.author)) &&
+      String(source) !== String(raw.author)) {
+      return null;
+    }
+    const me = this._identity && this._identity.pubkey;
+    if (me && raw.author && pubkeysMatch(me, String(raw.author))) return null;
+    const gm = this.groupManager;
+    const contract = meta && meta.contract;
+    const group = gm && ((raw.groupId && gm.findGroup(raw.groupId)) ||
+      (contract && gm.getGroupByContractId(contract)));
+    if (!group) return null;
+    if (me && !gm.isInGroupTree(group.id, me) && this.settings.mode !== 'server') return null;
+    const out = intel.ingestShare(this.registerStore, Object.assign({}, raw, { groupId: group.id }), source);
+    if (!out) return null;
+    if (out.record && !out.retracted) {
+      this._appendInbox(registerInbox.entryFromIntel(out.record, 'inbound', source));
+    }
+    this.emit('intel:ingest', { record: out.record, retracted: out.retracted, source: source || null });
+    return out;
   }
 
   _resolveInboxWhere (pred, patchObj) {
@@ -8029,7 +8466,8 @@ class StarCitizenService extends EventEmitter {
 
       // Remote sync-tracked frame → publish Fabric MessageReceived.
       const origin = (meta && meta.origin) || result.entry.origin || 'mesh';
-      if (origin !== 'local' && this.fabricNetwork && this.fabricNetwork.ready) {
+      const acknowledge = () => {
+        if (this._stopping || !this.fabricNetwork || !this.fabricNetwork.ready) return;
         try {
           const ack = this.fabricNetwork.publishMessageReceived(contractId, {
             messageId: hash,
@@ -8047,6 +8485,12 @@ class StarCitizenService extends EventEmitter {
         } catch (e) {
           this.emit('debug', `[ARC] MessageReceived publish failed: ${e && e.message ? e.message : e}`);
         }
+      };
+      // Nobody waits for word that a message found by scrolling back arrived.
+      if (origin !== 'local' && !(meta && meta.older)) {
+        // A catch-up brings many at once; the network allows only so many a minute.
+        if (meta && meta.late) this._lateAcks = this._lateAcks.then(() => new Promise((resolve) => setTimeout(resolve, 500).unref())).then(acknowledge);
+        else acknowledge();
       }
     } catch (e) {
       this.emit('debug', `[ARC] 2PC received note failed: ${e && e.message ? e.message : e}`);
@@ -8565,6 +9009,7 @@ class StarCitizenService extends EventEmitter {
         if (req.method === 'GET') {
           if (!this._requireSession(req, send)) return;
           if (sub === '/') return send(200, await tm.status({ probe: url.searchParams.get('probe') !== '0' }));
+          if (sub === '/live') return send(200, tm.liveStatus());
           if (sub === '/journal') return send(200, { type: 'TelemetryJournal', data: tm.journal({ limit: url.searchParams.get('limit') }) });
           return send(404, { error: 'not found' });
         }
@@ -9252,7 +9697,8 @@ class StarCitizenService extends EventEmitter {
           const searchViewer = this._requestViewer(req);
           const q = url.searchParams.get('q') || url.searchParams.get('query') || '';
           const limit = parseInt(url.searchParams.get('limit'), 10) || appSearch.DEFAULT_LIMIT;
-          const data = appSearch.searchCorpus(this._appSearchCorpus(searchViewer), q, { limit });
+          const data = appSearch.searchCorpus(
+            Object.assign(this._appSearchCorpus(searchViewer), { reference: knowledge.search(q) }), q, { limit });
           return send(200, { type: 'AppSearch', data });
         }
         let collectionMatch;
@@ -9565,7 +10011,8 @@ class StarCitizenService extends EventEmitter {
           }
           if (locSlug && req.method === 'GET') {
             if (!this._requireSession(req, send)) return;
-            const data = this._locationRecord(locSlug);
+            const data = this._locationRecord(locSlug,
+              this._intelPrivacy(req, this._enforceRemoteAuth(req)));
             if (!data) return send(404, { error: 'Location not found' });
             return send(200, { type: 'LocationRecord', data });
           }
@@ -9573,6 +10020,20 @@ class StarCitizenService extends EventEmitter {
         const fleetPath = pathname === `${base}/fleets` || pathname === '/fleets' ||
           pathname.startsWith(`${base}/fleets/`) || pathname.startsWith('/fleets/');
         if (fleetPath && !this._requireSession(req, send)) return;
+        // Reference collections (ships, components): the same for every viewer.
+        const knowledgeMatch = req.method === 'GET' &&
+          pathname.match(new RegExp(`^${base}/knowledge(?:/([a-z-]+)(?:/([^/]+))?)?$`));
+        if (knowledgeMatch) {
+          const [, collection, encoded] = knowledgeMatch;
+          if (!collection) return send(200, { type: 'KnowledgeCollections', data: knowledge.collections() });
+          let slug = encoded;
+          try { slug = encoded && decodeURIComponent(encoded); } catch (_) { /* as sent */ }
+          const data = slug
+            ? knowledge.get(collection, slug)
+            : knowledge.list(collection, { category: url.searchParams.get('category') || '' });
+          if (!data) return send(404, { error: slug ? 'No entry for this name' : 'No such collection' });
+          return send(200, { type: slug ? 'KnowledgeRecord' : 'KnowledgeList', data });
+        }
         if (pathname === `${base}/ships` || pathname === '/ships') {
           if (req.method === 'GET') {
             const q = url.searchParams.get('q') || url.searchParams.get('query') || '';
@@ -9923,13 +10384,10 @@ class StarCitizenService extends EventEmitter {
           const noteViewer = this._requestViewer(req);
           const author = url.searchParams.get('author') ||
             (mine ? (noteViewer || 'local') : null);
-          const data = this._listIdentityNotes({
+          const data = this._notesForRequest(req, {
             subject: mine ? null : subject,
             author,
-            includeLocal: mine && !remoteAuth,
-            viewer: noteViewer,
-            enforcePrivacy: remoteAuth,
-            groupIds: remoteAuth ? this._viewerGroupIds(noteViewer) : []
+            includeLocal: mine && !remoteAuth
           });
           return send(200, { type: 'Collection', data });
         }
@@ -9948,6 +10406,7 @@ class StarCitizenService extends EventEmitter {
       if ((noteMatch = pathname.match(new RegExp(`^${base}/notes/([^/]+)/share$`))) &&
           req.method === 'POST') {
         if (!requireAuth()) return;
+        if (this._offlineResponse(send)) return;
         try {
           const d = await body();
           const actor = this._operatorActor(req);
@@ -9991,6 +10450,227 @@ class StarCitizenService extends EventEmitter {
         }
       }
 
+      // ---- Contacts (group members, peers, added people; private standings) ----
+      if (pathname === `${base}/contacts`) {
+        if (!requireAuth()) return;
+        if (!this.registerStore) return send(503, { error: 'Register store unavailable' });
+        if (req.method === 'GET') return send(200, { type: 'Collection', data: this._listContacts(req) });
+        if (req.method === 'POST') {
+          try {
+            const d = await body() || {};
+            const data = this._putContact(req, d.actor, { standing: d.standing, handle: d.handle, saved: true });
+            return send(200, { type: contactBook.TYPE, data });
+          } catch (e) { return sendStoreErr(e); }
+        }
+      }
+      let contactMatch = null;
+      if ((contactMatch = pathname.match(new RegExp(`^${base}/contacts/([^/]+)$`)))) {
+        if (!requireAuth()) return;
+        if (!this.registerStore) return send(503, { error: 'Register store unavailable' });
+        try {
+          const contactActor = decodeURIComponent(contactMatch[1]);
+          if (req.method === 'GET') return send(200, { type: contactBook.TYPE, data: this._contactFor(req, contactActor) });
+          if (req.method === 'PUT') {
+            const d = await body() || {};
+            const data = this._putContact(req, contactActor, { standing: d.standing, handle: d.handle });
+            return send(200, { type: contactBook.TYPE, data });
+          }
+          if (req.method === 'DELETE') {
+            const row = this._contactFor(req, contactActor);
+            const removed = contactBook.forget(this.registerStore, {
+              owner: this._requestViewer(req),
+              includeLocal: !remoteAuth,
+              actors: row.aliases
+            });
+            return send(200, { type: contactBook.TYPE, data: { actor: row.actor, removed } });
+          }
+        } catch (e) { return sendStoreErr(e); }
+      }
+
+      // ---- Calendar (personal and group events, answers) ----
+      if (pathname === `${base}/calendar`) {
+        if (!requireAuth()) return;
+        try {
+          const calendarViewer = this._calendarViewer(req, remoteAuth);
+          if (req.method === 'GET') {
+            const q = url.searchParams;
+            const data = this.calendarManager.list(calendarViewer, { from: q.get('from'), to: q.get('to'), groupId: q.get('groupId') });
+            return send(200, { type: 'Collection', data });
+          }
+          if (req.method === 'POST') {
+            return send(200, { type: 'CalendarEvent', data: await this.calendarManager.create(calendarViewer, await body() || {}) });
+          }
+        } catch (e) { return sendStoreErr(e); }
+      }
+      let calendarMatch = null;
+      if ((calendarMatch = pathname.match(new RegExp(`^${base}/calendar/([^/]+)(/response)?$`)))) {
+        if (!requireAuth()) return;
+        try {
+          const calendarViewer = this._calendarViewer(req, remoteAuth);
+          const eventId = decodeURIComponent(calendarMatch[1]);
+          const on = url.searchParams.get('on');
+          let data = null;
+          if (calendarMatch[2]) {
+            if (req.method === 'POST') data = await this.calendarManager.respond(eventId, calendarViewer, await body() || {});
+          } else if (req.method === 'GET') data = this.calendarManager.get(eventId, calendarViewer, on);
+          else if (req.method === 'PUT') data = await this.calendarManager.update(eventId, calendarViewer, await body() || {}, on);
+          else if (req.method === 'DELETE') data = await this.calendarManager.cancel(eventId, calendarViewer, on);
+          if (data) return send(200, { type: 'CalendarEvent', data });
+        } catch (e) { return sendStoreErr(e); }
+      }
+
+      // ---- Intelligence (bookmarks, contact reports, notes; share to a group) ----
+      if (pathname === `${base}/intel`) {
+        if (!this.registerStore) return send(503, { error: 'Register store unavailable' });
+        if (req.method === 'GET') {
+          if (!requireAuth()) return;
+          const q = url.searchParams;
+          const flag = (k) => q.get(k) === '1' || q.get(k) === 'true';
+          const data = intel.listRecords(this.registerStore, Object.assign({
+            kind: q.get('kind') || null,
+            location: q.get('location') || null,
+            system: q.get('system') || null,
+            tag: q.get('tag') || null,
+            category: q.get('category') || null,
+            subject: q.get('subject') || null,
+            minThreat: q.get('minThreat') || null,
+            groupId: q.get('groupId') || null,
+            q: q.get('q') || null,
+            active: flag('active'),
+            includeArchived: flag('archived'),
+            limit: Number(q.get('limit')) || 500
+          }, this._intelPrivacy(req, remoteAuth)));
+          return send(200, { type: 'Collection', data });
+        }
+        if (req.method === 'POST') {
+          if (!requireAuth()) return;
+          try {
+            const d = await body();
+            const actor = this._operatorActor(req, d.author);
+            return send(200, { type: intel.TYPE, data: this._createIntel(d || {}, actor) });
+          } catch (e) { return sendStoreErr(e); }
+        }
+      }
+      if (pathname === `${base}/intel/board` && req.method === 'GET') {
+        if (!requireAuth()) return;
+        if (!this.registerStore) return send(503, { error: 'Register store unavailable' });
+        return send(200, {
+          type: 'IntelThreatBoard',
+          data: intel.threatBoard(this.registerStore, this._intelPrivacy(req, remoteAuth))
+        });
+      }
+      if (pathname === `${base}/intel/meta` && req.method === 'GET') {
+        return send(200, {
+          type: 'IntelMeta',
+          data: {
+            kinds: intel.KINDS,
+            threats: intel.THREATS,
+            categories: intel.CATEGORIES,
+            subjectKinds: intel.SUBJECT_KINDS,
+            reportTtlMinutes: Math.round(intel.REPORT_TTL_MS / 60000)
+          }
+        });
+      }
+      if (pathname === `${base}/intel/coordinates` && req.method === 'POST') {
+        if (!requireAuth()) return;
+        try {
+          const d = await body();
+          const coords = intel.parseCoordinates(d && (d.text != null ? d.text : d.coords));
+          if (!coords) return send(400, { error: 'coordinates not recognized (paste /showlocation output)' });
+          const zone = coords.zone ? locationCatalog.resolveLocation(coords.zone) : null;
+          const nearby = this.registerStore
+            ? intel.nearest(this.registerStore, coords, { limit: Number(d && d.limit) || 8 })
+              .filter((r) => !remoteAuth || intel.recordVisibleTo(r, this._requestViewer(req),
+                this._viewerGroupIds(this._requestViewer(req))))
+            : [];
+          return send(200, {
+            type: 'IntelCoordinates',
+            data: { coords, formatted: intel.formatCoordinates(coords), zone, nearby }
+          });
+        } catch (e) { return sendStoreErr(e); }
+      }
+      if (pathname === `${base}/intel/export` && req.method === 'GET') {
+        if (!requireAuth()) return;
+        if (!this.registerStore) return send(503, { error: 'Register store unavailable' });
+        const q = url.searchParams;
+        const privacy = this._intelPrivacy(req, remoteAuth);
+        const mine = q.get('mine') === '1' || q.get('mine') === 'true';
+        const bundle = intel.exportBundle(this.registerStore, Object.assign({
+          kind: q.get('kind') || null,
+          location: q.get('location') || null,
+          tag: q.get('tag') || null
+        }, privacy));
+        if (mine) {
+          bundle.records = bundle.records.filter((r) =>
+            r.author === privacy.viewer || r.author === 'local');
+        }
+        return send(200, bundle);
+      }
+      if (pathname === `${base}/intel/import` && req.method === 'POST') {
+        if (!requireAuth()) return;
+        try {
+          const d = await body();
+          const actor = this._operatorActor(req);
+          const data = intel.importBundle(this.registerStore, d, {
+            author: actor,
+            authorHandle: this._nickname || null
+          });
+          return send(200, { type: 'IntelImport', data });
+        } catch (e) { return sendStoreErr(e); }
+      }
+      let intelMatch = null;
+      if ((intelMatch = pathname.match(new RegExp(`^${base}/intel/([^/]+)/share$`))) &&
+          req.method === 'POST') {
+        if (!requireAuth()) return;
+        try {
+          const d = await body();
+          const actor = this._operatorActor(req);
+          const data = await this._shareIntel(decodeURIComponent(intelMatch[1]), d || {}, actor);
+          return send(200, { type: intel.SHARE_TYPE, data });
+        } catch (e) { return sendStoreErr(e); }
+      }
+      if ((intelMatch = pathname.match(new RegExp(`^${base}/intel/([^/]+)/nearby$`))) &&
+          req.method === 'GET') {
+        if (!requireAuth()) return;
+        const rec = intel.getRecord(this.registerStore, decodeURIComponent(intelMatch[1]));
+        const privacy = this._intelPrivacy(req, remoteAuth);
+        if (!rec || (remoteAuth && !intel.recordVisibleTo(rec, privacy.viewer, privacy.groupIds))) {
+          return send(404, { error: 'Intel record not found' });
+        }
+        const data = intel.nearest(this.registerStore, rec, {
+          excludeId: rec.id,
+          limit: Number(url.searchParams.get('limit')) || 10
+        }).filter((r) => !remoteAuth || intel.recordVisibleTo(r, privacy.viewer, privacy.groupIds));
+        return send(200, { type: 'Collection', data });
+      }
+      if ((intelMatch = pathname.match(new RegExp(`^${base}/intel/([^/]+)$`)))) {
+        const intelId = decodeURIComponent(intelMatch[1]);
+        if (req.method === 'GET') {
+          if (!requireAuth()) return;
+          const rec = intel.getRecord(this.registerStore, intelId);
+          const privacy = this._intelPrivacy(req, remoteAuth);
+          if (!rec || (remoteAuth && !intel.recordVisibleTo(rec, privacy.viewer, privacy.groupIds))) {
+            return send(404, { error: 'Intel record not found' });
+          }
+          return send(200, { type: intel.TYPE, data: rec });
+        }
+        if (req.method === 'PUT' || req.method === 'PATCH') {
+          if (!requireAuth()) return;
+          try {
+            const d = await body();
+            const actor = this._operatorActor(req);
+            return send(200, { type: intel.TYPE, data: await this._updateIntel(intelId, d || {}, actor) });
+          } catch (e) { return sendStoreErr(e); }
+        }
+        if (req.method === 'DELETE') {
+          if (!requireAuth()) return;
+          try {
+            const actor = this._operatorActor(req);
+            return send(200, { type: 'IntelDelete', data: await this._deleteIntel(intelId, actor) });
+          } catch (e) { return sendStoreErr(e); }
+        }
+      }
+
       // ---- Chat (Hub ChatMessage types: global + group:<id> channels) ----
       const cm = this.chatManager;
       if (cm && req.method === 'GET' && pathname === `${base}/chat/channels`) {
@@ -9998,6 +10678,18 @@ class StarCitizenService extends EventEmitter {
         // Desktop (no session): list DMs for the unlocked identity.
         const chatViewer = viewer || (remoteAuth ? null : this._localActorPubkey(req));
         return send(200, { type: 'Collection', data: cm.channelsFor(chatViewer, { enforceMembership: serverMode }) });
+      }
+      // Scrolling back past what this node has: ask the people who may have it.
+      if (cm && req.method === 'POST' && pathname === `${base}/chat/history`) {
+        if (!requireAuth()) return;
+        const d = await body();
+        const channel = String((d && d.channel) || '');
+        const moment = Date.parse(d && d.before);
+        if (!channel || !Number.isFinite(moment)) return send(400, { error: 'channel and before (ISO time) required' });
+        if (!cm.canAccess(channel, viewer, { enforceMembership: serverMode })) {
+          return send(403, { error: 'forbidden: not a member of this channel' });
+        }
+        return send(200, { type: 'ChatHistory', data: await this.chatSync.older(channel, moment) });
       }
       if (cm && pathname === `${base}/chat/messages`) {
         if (req.method === 'GET') {
@@ -10013,7 +10705,8 @@ class StarCitizenService extends EventEmitter {
           const chatDelivery = require('../functions/chatDelivery');
           const ChatManager = require('../services/ChatManager');
           const { overlayPinnedMessages } = require('../functions/chatMessagePins');
-          let listed = cm.list(channel, { since, limit });
+          const before = url.searchParams.get('before') || null;
+          let listed = cm.list(channel, { since, before, limit });
           const pinGroupId = ChatManager.groupIdOf(channel);
           if (pinGroupId && this.groupManager) {
             const pinGroup = this.groupManager.getGroup(pinGroupId);
@@ -11820,7 +12513,7 @@ class StarCitizenService extends EventEmitter {
       this._unlockedPubkey = (this._identity && this._identity.pubkey) || null;
     }
     if (prevIdentity && !this._identity) {
-      groupVoiceHttp.localLeave(this, prevIdentity.pubkey, { silent: true }).catch(() => {});
+      groupVoiceHttp.localLeave(this, this._voiceState.local.pubkey).catch(() => {});
     }
     // Serialize refresh/stop so stop() can await any in-flight transition.
     const prevTransition = this._fabricTransition || Promise.resolve();
@@ -12272,7 +12965,10 @@ class StarCitizenService extends EventEmitter {
         if (!group) return;
         const me = this._identity && this._identity.pubkey;
         if (me && !this.groupManager.isInGroupTree(group.id, me) && this.settings.mode !== 'server') return;
-        const author = object.author || resolveSignerPubkey(source) || source;
+        const signer = resolveSignerPubkey(source) || source;
+        const author = object.author || signer;
+        // Nobody writes in someone else's name.
+        if (!identityLib().pubkeysMatch(author, signer)) return;
         const ts = object.ts || new Date().toISOString();
         let body = object.body != null ? object.body : object.content;
         const {
@@ -12315,7 +13011,8 @@ class StarCitizenService extends EventEmitter {
             handle: object.handle || null,
             ts,
             id: object.id || null,
-            attachment: object.attachment || null
+            attachment: object.attachment || null,
+            late: !!(meta && meta.late)
           });
         } catch (e) {
           if (!/must match|unknown channel/i.test(e.message || '')) this.emit('error', e);
@@ -12328,6 +13025,11 @@ class StarCitizenService extends EventEmitter {
         try {
           groupVoiceHttp.ingest(this, type, object, resolveSignerPubkey(source) || source, meta);
         } catch (e) { this.emit('error', e); }
+      },
+      onChatSync: (type, object, source, meta) => {
+        try {
+          this.chatSync.ingest(type, object, resolveSignerPubkey(source) || source, (meta && meta.contract) || null);
+        } catch (e) { this.emit('debug', `[ChatSync] ${(e && e.message) || e}`); }
       },
       onMessageReceipt: (object, source, meta) => {
         this._applyRemoteDeliveryAck(object, source, meta, 'MessageReceipt');
@@ -12443,6 +13145,17 @@ class StarCitizenService extends EventEmitter {
         try {
           if (kind === 'GroupOffer') {
             this._ingestGroupOffer(object, resolved, meta);
+            return;
+          }
+          if (this.calendarManager.handles(kind)) {
+            this.calendarManager.ingest(kind, inner, resolveSignerPubkey(source) || resolved, (meta && meta.contract) || object.contract || null);
+            return;
+          }
+          if (kind === intel.SHARE_TYPE ||
+            (inner && (inner.type === intel.SHARE_TYPE || inner['@type'] === intel.SHARE_TYPE))) {
+            try {
+              this._ingestIntelShare(inner || object, resolveSignerPubkey(source) || resolved, meta);
+            } catch (e) { this.emit('error', e); }
             return;
           }
           if (kind === 'NoteShare' || kind === 'NoteUpdate' ||
@@ -13092,12 +13805,9 @@ class StarCitizenService extends EventEmitter {
    */
   getOverlayVoice () {
     const groupVoice = require('../functions/groupVoice');
-    const groupVoiceHub = require('../functions/groupVoiceHub');
     const settings = this._voiceSettings || groupVoiceSettings.defaultVoiceSettings();
     const state = this._voiceState || groupVoice.emptyRooms();
-    const snap = groupVoice.snapshot(state, {
-      hubOrigin: groupVoiceHub.coordinatorOrigin(process.env)
-    });
+    const snap = groupVoice.snapshot(state);
     const talking = (snap.members || []).filter((m) => m && m.speaking);
     return {
       joined: !!snap.joined,
@@ -13119,7 +13829,8 @@ class StarCitizenService extends EventEmitter {
    * Primary-group overlay payload: members + PeerPresence ships for the HUD.
    * The map plots the primary group in green, the operator's other groups
    * (and subgroups of the primary group) in blue, and anyone else only when
-   * their presence carries a low reputation (orange, or red when very low).
+   * the operator's contact standing (else a score on their presence) is low
+   * (orange, or red when very low).
    * Local desktop HUD — always returns the roster for the configured primary
    * group (no membership hard-gate). Optional warning when the unlocked
    * identity is not on the roster.
@@ -13262,8 +13973,13 @@ class StarCitizenService extends EventEmitter {
 
     const others = [];
     const seenOther = [];
+    // The operator's own standing outranks a score the other node sent.
+    const standings = this._operatorStandings();
     for (const [pk, doc] of Object.entries(this._peerPresenceByPubkey || {})) {
-      if (!doc || doc.reputation == null) continue;
+      if (!doc) continue;
+      const standing = standings.get(localGroups.canonicalActor(pk));
+      const reputation = standing === undefined ? doc.reputation : overlayStance(standing);
+      if (reputation == null) continue;
       if (known(pk)) continue;
       let duplicate = false;
       for (const prev of seenOther) {
@@ -13274,7 +13990,7 @@ class StarCitizenService extends EventEmitter {
       seenOther.push(pk);
       const row = memberRow(pk);
       if (!row.online) continue;
-      row.reputation = doc.reputation;
+      row.reputation = reputation;
       others.push(row);
     }
 
@@ -13491,6 +14207,8 @@ class StarCitizenService extends EventEmitter {
           this.emit('warning', '[LiveRelay] cluster file push: ' + (e && e.message));
         }
         this._scheduleAccountDataReplay({ resetTries: true, nudge: true, delay: 400 });
+        this._scheduleCalendarSync();
+        this._scheduleChatSync();
       });
       this.fabricNetwork.on('peer:self', (ev) => {
         const addr = ev && ev.address
@@ -13633,7 +14351,8 @@ class StarCitizenService extends EventEmitter {
       clearInterval(this._hubObserveTimer);
       this._hubObserveTimer = null;
     }
-    groupVoiceHttp.closeHubSession(this);
+    // Says goodbye while the Fabric peer still can.
+    await groupVoiceHttp.localLeave(this, this._voiceState.local.pubkey);
     if (this.fabricNetwork) {
       await this.fabricNetwork.stop();
       this.fabricNetwork = null;
@@ -14823,6 +15542,8 @@ class StarCitizenService extends EventEmitter {
       this.emit('error', e);
       console.error('[STAR-CITIZEN] discord bot failed to start:', e && e.message ? e.message : e);
     }
+    if (this.settings.mode !== 'server') this.calendarManager.start();
+    this.chatSync.start();
     this.emit('ready');
     if (this.server) {
       console.log('[STAR-CITIZEN] ready (log history + fabric)');
@@ -14839,6 +15560,10 @@ class StarCitizenService extends EventEmitter {
       try { this.delegation.stop(); } catch (_) { /* ignore */ }
     }
     if (this._pollTimer) { clearTimeout(this._pollTimer); this._pollTimer = null; }
+    this.chatSync.stop();
+    if (this._chatSyncTimer) { clearTimeout(this._chatSyncTimer); this._chatSyncTimer = null; }
+    this.calendarManager.stop();
+    if (this._calendarSyncTimer) { clearTimeout(this._calendarSyncTimer); this._calendarSyncTimer = null; }
     if (this._historyFlushTimer) { clearTimeout(this._historyFlushTimer); this._historyFlushTimer = null; }
     if (this._cosignerTimer) { clearTimeout(this._cosignerTimer); this._cosignerTimer = null; }
     this._flushHistory();

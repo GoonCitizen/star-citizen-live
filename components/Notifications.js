@@ -93,7 +93,9 @@ function kindLabel (kind) {
     WalletEscrow: 'escrow',
     WalletPayout: 'payout',
     WalletWithdrawal: 'withdrawal',
-    DelegationRequest: 'signing request'
+    DelegationRequest: 'signing request',
+    CalendarEvent: 'event',
+    EventReminder: 'reminder'
   };
   return map[kind] || (kind || 'notice');
 }
@@ -446,7 +448,7 @@ class Notifications extends React.Component {
         onClick: () => openTarget(item)
       }, item.refs && item.refs.missionId
         ? 'Open mission'
-        : item.refs && item.refs.groupId
+        : item.refs && item.refs.groupId && !item.refs.intelId
           ? 'Open group'
           : 'Open')
     ];

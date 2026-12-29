@@ -221,6 +221,13 @@ test('LiveRelay telemetry walkthrough over HTTP', async () => {
     assert.strictEqual(r.body.client.state, 'streaming');
     assert.ok(!JSON.stringify(r.body).includes('MySecret123'));
 
+    r = await request(port, 'GET', `${base}/live`);
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.state, 'streaming');
+    assert.strictEqual(r.body.live.vehicle.name, 'Drake Cutter');
+    assert.ok(r.body.ageMs >= 0);
+    assert.ok(!JSON.stringify(r.body).includes('MySecret123'));
+
     r = await request(port, 'GET', `${base}/journal?limit=5`);
     assert.strictEqual(r.status, 200);
     assert.ok(r.body.data.length > 0 && r.body.data.length <= 5);

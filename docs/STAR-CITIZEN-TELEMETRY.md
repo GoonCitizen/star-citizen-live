@@ -62,7 +62,9 @@ passphrases trip `RESOURCE_EXHAUSTED` for every client, and goes back to step 3.
   objective, progress, deadline). It also covers the ship (name, class,
   manufacturer, type, hull, shields, master mode, landed, speed, altitude,
   heading, fuel, G), quantum travel (state, destination, ETA, distance),
-  weapons (preset, ready count, countermeasures), and debug figures when the
+  weapons (preset, ready count, countermeasures), shield faces, warning
+  lights, boost, height above ground and climb (near a planet), quantum spool
+  and calibration, outside temperature / radiation / breathable air, and debug figures when the
   player turns Debug Info on (fps, GPU, ping, server fps, shard).
 - **Events** (`source: 'telemetry'`): the frame's own events (`spawn`,
   `death`, `downed`, `respawn`, `seat-enter`, `seat-leave`) and changes worked
@@ -74,6 +76,18 @@ passphrases trip `RESOURCE_EXHAUSTED` for every client, and goes back to step 3.
 - **Journal** (on by default; the player can turn it off): the events as day
   files, `<store root>/telemetry/journal-YYYY-MM-DD.jsonl` (directory 0700,
   files 0600), pruned after 30 days.
+
+## Home cockpit
+
+Home shows the `live` summary as six cards: ship, flight, navigation, pilot,
+contract, and systems (`components/Cockpit.js`, wording and states in
+`functions/cockpitView.js`). It reads `GET …/telemetry/live` once a second
+while the page is visible and is display only: it never sends anything to the
+game (§4). A reading older than 5 seconds is dimmed with its age, and dropped
+after 5 minutes. Before setup, or while the game is closed, Home says what to
+do next above the feature list. Nothing in the cockpit is shared. Each card can be
+popped out into its own window and pinned on another display (`AGENTS.md`,
+**Pop-out cards**).
 
 ## Sharing (D-023, amended)
 
@@ -127,6 +141,7 @@ steps), `services/TelemetryManager.js`, `components/TelemetrySetup.js`.
 | Route | Does |
 |---|---|
 | `GET /services/star-citizen/telemetry[?probe=0]` | Status, walkthrough `steps`, `prompt`, `live`, recent `events`, `channels` with their user.cfg flags. Never returns the passphrase. |
+| `GET …/telemetry/live` | `consent`, `state`, `ageMs`, `live`, recent `events`. No port probe and no user.cfg reads, for a one-second refresh. |
 | `GET …/telemetry/journal?limit=` | Journal events, newest last. |
 | `POST …/telemetry/consent { accept: true }` | Agree to the current disclosure (`DISCLOSURE_VERSION`). |
 | `POST …/telemetry/dismiss` | Hide the dashboard prompt. |

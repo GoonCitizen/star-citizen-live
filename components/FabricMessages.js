@@ -6,6 +6,7 @@
  */
 
 const React = require('react');
+const { visibleInterval } = require('../functions/visibleInterval');
 
 const BASE = '/services/star-citizen';
 
@@ -105,13 +106,13 @@ class FabricMessages extends React.Component {
       treeByMsgId: {},
       treeLoadingId: null
     };
-    this._timer = null;
+    this._stopTimer = null;
     this._feedRef = React.createRef();
   }
 
   componentDidMount () {
     this.refresh();
-    this._timer = setInterval(() => {
+    this._stopTimer = visibleInterval(() => {
       if (this.state.auto) this.refresh({ quiet: true });
     }, 2000);
   }
@@ -121,7 +122,7 @@ class FabricMessages extends React.Component {
   }
 
   componentWillUnmount () {
-    if (this._timer) clearInterval(this._timer);
+    if (this._stopTimer) this._stopTimer();
   }
 
   async refresh ({ quiet = false } = {}) {

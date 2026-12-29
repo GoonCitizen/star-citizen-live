@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Observe Hub HTTP surfaces for GoonCitizen Network → Peers.
+ * Observe Hub HTTP surfaces for GoonCitizen Settings → Network → Peers.
  *
  * Discovery prefers `OPTIONS /` Application Resource Contract (from
  * `@fabric/http`) — contract id, services.peering pointer, and optional live

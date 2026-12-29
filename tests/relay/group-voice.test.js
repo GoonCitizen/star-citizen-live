@@ -39,22 +39,15 @@ function request (port, method, urlPath, body, token) {
   });
 }
 
-test('group voice join is members-only and registers on Hub JSON-RPC', async () => {
+test('group voice join is members-only', async () => {
   const alice = createIdentity();
   const eve = createIdentity();
-  const rpc = [];
   const svc = new LiveRelay({
     port: 0,
     settingsDir: tmpDir(),
     peers: [],
     fabric: { enable: false },
-    discord: { enable: false },
-    voiceHubFetch: async (url, opts) => {
-      const body = JSON.parse(opts.body);
-      rpc.push({ url, method: body.method, params: body.params[0] });
-      return { ok: true, json: async () => ({ result: { status: 'success' } }) };
-    },
-    voiceHubWebSocket: null
+    discord: { enable: false }
   });
   await svc.start();
   svc.setIdentity(alice);
@@ -67,7 +60,6 @@ test('group voice join is members-only and registers on Hub JSON-RPC', async () 
     const snap = await request(port, 'GET', base + '/voice');
     assert.equal(snap.status, 200);
     assert.equal(snap.body.data.joined, false);
-    assert.equal(snap.body.data.hubOrigin, 'https://hub.fabric.pub');
 
     svc.setIdentity(eve);
     const forbidden = await request(port, 'POST',
@@ -81,9 +73,6 @@ test('group voice join is members-only and registers on Hub JSON-RPC', async () 
     assert.equal(joined.body.data.joined, true);
     assert.equal(joined.body.data.groupId, group.id);
     assert.ok(String(joined.body.data.webrtcPeerId).startsWith('gv-'));
-    assert.ok(rpc.some((c) => c.method === 'RegisterWebRTCPeer'));
-    assert.equal(rpc.find((c) => c.method === 'RegisterWebRTCPeer').params.metadata.kind,
-      'gooncitizen-group-voice');
 
     const left = await request(port, 'POST', base + '/voice/leave', {});
     assert.equal(left.status, 200);
@@ -102,9 +91,7 @@ test('group voice join uses the unlocked wallet when FABRIC_XPRV differs', async
     settingsDir: tmpDir(),
     peers: [],
     fabric: { enable: false },
-    discord: { enable: false },
-    voiceHubFetch: async () => ({ ok: true, json: async () => ({ result: { status: 'success' } }) }),
-    voiceHubWebSocket: null
+    discord: { enable: false }
   });
   await svc.start();
   const addr = svc.server.address();

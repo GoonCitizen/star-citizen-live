@@ -6,14 +6,16 @@
  * Mirrors the Hub's settings surface (`GET /settings`, `PUT /settings/:name`).
  * Opens with a Privacy overview (egress chips + masters); the same toggles also
  * remain under Relay, Fabric Network, Identity, Peers, and Desktop notifications.
- * Peer management lives under Network → Peers (`components/Peers.js`),
- * revealed via the "Advanced mode" toggle here (client-only preference).
+ * The Network section holds connection options, Peers (`components/Peers.js`),
+ * and, in Advanced mode (client-only preference), the Fabric message log.
  */
 
 const React = require('react');
 const { showDesktopNotification, ensureNotifyPermission } = require('../functions/desktopNotify');
 const { isAndroidCompanion } = require('../functions/isAndroidCompanion');
 const DataSyncStatus = require('./DataSyncStatus');
+const Peers = require('./Peers');
+const FabricMessages = require('./FabricMessages');
 const groupVoiceSettings = require('../functions/groupVoiceSettings');
 const VoiceSettingsPanel = require('./VoiceSettingsPanel');
 const GoonStrings = require('./GoonStrings');
@@ -72,9 +74,12 @@ const CSS = `
   .gear{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;
     padding:5px 11px;font-size:14px;cursor:pointer;line-height:1}
   .gear:hover{border-color:var(--accent)}
-  .st-embedded{background:var(--panel);border:1px solid var(--line);border-radius:10px;
-    overflow:hidden;margin:12px 18px 24px}
-  .st-embedded .st-sec:last-child{border-bottom:none}
+  .st-tabs{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:12px 18px;border-bottom:1px solid var(--line);
+    position:sticky;top:0;background:var(--panel);z-index:1}
+  .st-tab{background:var(--panel2);border:1px solid var(--line);color:var(--muted);border-radius:7px;
+    padding:5px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
+  .st-tab:hover{color:var(--text)}
+  .st-tab.on{color:var(--accent);border-color:var(--accent);background:rgba(59,130,246,.12)}
 ` + (VoiceSettingsPanel.CSS || '');
 
 class Settings extends React.Component {
@@ -82,6 +87,7 @@ class Settings extends React.Component {
     super(props);
     this.state = {
       section: props.section || 'general',
+      networkView: props.networkView || 'settings',
       loading: true,
       error: null,
       notice: null,
@@ -393,10 +399,7 @@ class Settings extends React.Component {
         React.createElement('button', {
           type: 'button',
           className: 'st-btn ghost',
-          onClick: () => {
-            this.props.onClose();
-            window.location.hash = 'network/peers';
-          }
+          onClick: () => this.openNetwork('peers')
         }, 'Open Peers (per-peer log share)')),
 
       this.field('Advertise host (public hostname)', 'fabricAdvertiseHost', 'e.g. relay.example.com'),
@@ -717,18 +720,34 @@ class Settings extends React.Component {
     );
   }
 
-  renderFabricNetworkSection (opts = {}) {
-    const embedded = opts.embedded === true;
-    const openNetwork = (view) => {
-      if (typeof this.props.onOpenNetwork === 'function') {
-        this.props.onOpenNetwork(view || 'peers');
-        return;
-      }
-      if (typeof this.props.onClose === 'function') this.props.onClose();
-      if (typeof window !== 'undefined') {
-        window.location.hash = view === 'messages' ? 'network/messages' : 'network/peers';
-      }
-    };
+  openNetwork (view) {
+    this.setState({ section: 'network', networkView: view });
+  }
+
+  /** Network section: connection options, Peers, and the message log (Advanced mode). */
+  renderNetworkSection () {
+    const views = [['settings', 'Connection'], ['peers', 'Peers']];
+    if (this.props.advancedMode) views.push(['messages', 'Messages']);
+    const [view] = views.find(([key]) => key === this.state.networkView) || views[0];
+    return React.createElement(React.Fragment, null,
+      React.createElement('div', { className: 'st-tabs' },
+        views.map(([key, label]) => React.createElement('button', {
+          key,
+          type: 'button',
+          className: 'st-tab' + (key === view ? ' on' : ''),
+          'aria-pressed': key === view,
+          onClick: () => this.openNetwork(key)
+        }, label))),
+      view === 'peers'
+        ? React.createElement(Peers, { analytics: this.props.analytics })
+        : (view === 'messages'
+          ? React.createElement(FabricMessages, null)
+          : React.createElement(React.Fragment, null,
+            this.renderFabricNetworkSection(),
+            isAndroidCompanion() ? null : this.renderLanBindSection())));
+  }
+
+  renderFabricNetworkSection () {
     return React.createElement('div', { className: 'st-sec' },
       React.createElement('h3', null, 'Fabric Network'),
       React.createElement('div', { className: 'd' },
@@ -791,36 +810,19 @@ class Settings extends React.Component {
             : 'no peers configured'),
         React.createElement('button', {
           className: 'st-btn ghost',
-          onClick: () => openNetwork('peers')
-        }, embedded ? 'Open Peers' : 'Open Network'),
+          onClick: () => this.openNetwork('peers')
+        }, 'Open Peers'),
         this.props.advancedMode
           ? React.createElement('button', {
             className: 'st-btn ghost',
-            onClick: () => openNetwork('messages')
+            onClick: () => this.openNetwork('messages')
           }, 'Fabric Messages')
           : null
       )
     );
   }
 
-  renderEmbedded () {
-    const android = isAndroidCompanion();
-    const offline = this.state.offlineMode === true;
-    return React.createElement('div', { className: 'st-embedded' },
-      this.state.loading
-        ? React.createElement('div', { className: 'st-sec' }, 'loading…')
-        : React.createElement(React.Fragment, null,
-          this.state.error ? React.createElement('div', { className: 'st-sec' }, React.createElement('div', { className: 'st-err' }, this.state.error)) : null,
-          this.state.notice ? React.createElement('div', { className: 'st-sec' }, React.createElement('div', { className: 'st-ok' }, this.state.notice)) : null,
-          this.renderOfflineMode(),
-          offline ? null : this.renderFabricNetworkSection({ embedded: true }),
-          offline || android ? null : this.renderLanBindSection()
-        )
-    );
-  }
-
   render () {
-    if (this.props.embedded) return this.renderEmbedded();
     const rt = this.state.runtime;
     const android = isAndroidCompanion();
     const offline = this.state.offlineMode === true;
@@ -828,7 +830,7 @@ class Settings extends React.Component {
     const privacyEl = offline ? null : this.renderPrivacy();
     const relayEl = android ? null : React.createElement('div', { className: 'st-sec' },
       React.createElement('h3', null, 'Relay'),
-      React.createElement('div', { className: 'd' }, 'Where the game log comes from. Leave blank to auto-detect the freshest Game.log across drives and channels. To import historical log folders or individual files, use Network → Feed → Import logs.'),
+      React.createElement('div', { className: 'd' }, 'Where the game log comes from. Leave blank to auto-detect the freshest Game.log across drives and channels. To import historical log folders or individual files, use ⚙️ on Home (Log files and import).'),
       this.field('Game.log path', 'logfile', 'auto-detect (e.g. C:\\...\\StarCitizen\\LIVE\\Game.log)'),
       (window.electronAPI && window.electronAPI.dialog && window.electronAPI.dialog.openLogFile)
         ? React.createElement('div', { className: 'st-row', style: { marginTop: -4, marginBottom: 10 } },
@@ -1213,7 +1215,7 @@ class Settings extends React.Component {
     const advancedEl = React.createElement('div', { className: 'st-sec' },
       React.createElement('h3', null, 'Advanced mode'),
       React.createElement('div', { className: 'd' },
-        'Reveal advanced Network → Messages (complete AMP wire Message log — Fabric Messages only, not Game.log), Home views (Activity Tree, Parser rules), and the Files tab (this node\'s document catalog). Stored in this browser.'),
+        'Reveal Settings → Network → Messages (complete AMP wire Message log — Fabric Messages only, not Game.log), Home views (Activity Tree, Parser rules), and the Files tab (this node\'s document catalog). Stored in this browser.'),
       React.createElement('label', { style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, cursor: 'pointer' } },
         React.createElement('input', {
           type: 'checkbox',
@@ -1236,7 +1238,7 @@ class Settings extends React.Component {
           'Walk through this node\'s configuration again: name, Game.log, network, sharing, and integrations. It starts from your current settings and shows every change before saving.'),
         React.createElement('button', { className: 'st-btn ghost', onClick: () => this.props.onRunSetup(), 'data-action': 'run-setup' }, 'Run setup again'))
       : null;
-    const fabricEl = offline ? null : this.renderFabricNetworkSection();
+    const fabricEl = offline ? null : this.renderNetworkSection();
     const runtimeEl = React.createElement('div', { className: 'st-sec' },
       React.createElement('h3', null, 'Runtime'),
       React.createElement('div', { className: 'st-runtime' },
@@ -1248,6 +1250,13 @@ class Settings extends React.Component {
         React.createElement('span', null, 'event queue: ', React.createElement('b', null, rt.uplinkActive ? `active (${rt.uplinkQueued} queued)` : 'idle'))
       )
     );
+    const sourcesEl = React.createElement('div', { className: 'st-sec', key: 'sources' },
+      React.createElement('h3', null, 'Game data'),
+      React.createElement('div', { className: 'd' },
+        'Ship, component, and location data comes from the ',
+        React.createElement('a', { href: 'https://api.star-citizen.wiki', target: '_blank', rel: 'noopener noreferrer' }, 'Star Citizen Wiki API'),
+        '. Unofficial fan data, not affiliated with Cloud Imperium.')
+    );
     const groups = [
       { id: 'general', label: 'General', items: [offlineEl, identityEl, nodeSetupEl, advancedEl] },
       { id: 'privacy', label: 'Privacy', items: [privacyEl, flyEl, filesEl] },
@@ -1256,7 +1265,7 @@ class Settings extends React.Component {
       { id: 'game', label: 'Game & overlay', items: [relayEl, telemetryEl, goonStringsEl, snapshotsEl, overlayEl] },
       { id: 'discord', label: 'Discord', items: [discordEl] },
       { id: 'network', label: 'Network', items: [fabricEl] },
-      { id: 'about', label: 'About', items: [runtimeEl] }
+      { id: 'about', label: 'About', items: [runtimeEl, sourcesEl] }
     ]
       .map((g) => Object.assign({}, g, { items: g.items.filter(Boolean) }))
       .filter((g) => g.items.length);

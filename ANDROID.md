@@ -80,12 +80,12 @@ Desktop LiveRelay controls that cannot work on the companion:
 - Game.log path, corpus / **My logs**, Home Analyze (missions charts, QT, pilots, parser rules)
 - Snapshots / **Library**
 - Discord **bot** settings (token, Bot settings page). Shared Discord catalog from Federation groups can still appear in Chat.
-- Hub Bitcoin proxy — **Wallet** tab and Keys **Associated funds**
+- Hub Bitcoin proxy — the personal **Wallet**, Groups → **Treasuries**, and Keys **Associated funds**
 - Files catalog (advanced **Files** tab; chat 📎 stays off while `documents.enable` is false)
 - Hub HTTP peering **observe** (`hub.fabric.pub` / `relay.goon.vc` OPTIONS)
 - `httpSharedMode`, overlay, and relay restart
 
-The device still shows Groups, Chat (Fabric), Missions, Fleets, Network (Feed + Peers), Notifications, and Keys / Linked signers / Security / Privacy. Those paths use the **local** LiveRelay + Fabric Peer (store, message validation, replay).
+The device still shows Groups, Chat (Fabric), Missions, Fleets, the live feed (on Home), Peers (⚙ → **Network and peers**), Notifications, and Keys / Linked signers / Security / Privacy. Those paths use the **local** LiveRelay + Fabric Peer (store, message validation, replay).
 
 ## Verification
 

@@ -7,6 +7,7 @@
 
 const React = require('react');
 const StarMap = require('./StarMap');
+const Intel = require('./Intel');
 
 const BASE = '/services/star-citizen';
 
@@ -114,6 +115,20 @@ class LocationPage extends React.Component {
     return React.createElement('div', { className: 'lpage-row', key: (row.actor || label) + '-' + i }, inner);
   }
 
+  renderIntel (summary, loc) {
+    const e = React.createElement;
+    const threat = this.state.threat || (summary && summary.threat) || 'none';
+    return e('section', { className: 'lpage-panel' },
+      e('h2', null, 'Intel' + (threat === 'none' ? '' : ` · threat ${threat.toUpperCase()}`)),
+      e('div', { className: 'body' },
+        e(Intel, {
+          key: loc.slug,
+          onRecords: (records) => this.setState({ threat: Intel.topThreat(records) }),
+          scope: { location: { slug: loc.slug, name: loc.name || loc.slug, system: loc.system || null } }
+        }),
+        e('a', { className: 'lpage-hint', href: '/#map?view=intel' }, 'All intel →')));
+  }
+
   render () {
     const detail = this.state.detail;
     const loc = detail && detail.location;
@@ -175,6 +190,7 @@ class LocationPage extends React.Component {
           })
         )
       ),
+      this.renderIntel(detail.intel, loc),
       React.createElement('section', { className: 'lpage-panel' },
         React.createElement('h2', null, 'Online now'),
         React.createElement('div', { className: 'body' },

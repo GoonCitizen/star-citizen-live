@@ -8,6 +8,46 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] — Fabric-free rebuild (`feature/fabric-free-m1`)
 ### Fixed
+- **Group voice could not connect:** the public Hub stopped accepting the app's call
+  setup, and the app ignored the refusal. Setup now goes over the group's own Fabric
+  network, sealed to the player it is for. Players who join late see everyone,
+  crashed players leave the list after 35 s, the speaking light stays on while the
+  key is held, and calls come back after a reload or a lost connection. The voice bar
+  says when a call is connecting or blocked. `FABRIC_VOICE_TURN_URLS`,
+  `FABRIC_VOICE_TURN_USERNAME`, and `FABRIC_VOICE_TURN_CREDENTIAL` add a relay (TURN)
+  server for networks that block direct calls. Every player in a call needs this version.
+- **Missed messages:** group and direct messages sent while you were offline arrive
+  when you reconnect, up to 30 days back, and Chat marks them "While you were away".
+  Any group member who was online passes on the messages as their authors signed
+  them; direct messages come from their author. Someone new to a group gets the
+  messages since they joined. Both sides need this version.
+- **Older messages:** scrolling up in Chat loads earlier messages (it stopped at the
+  latest 200), and past 30 days fetches the ones you lack from whoever is online.
+- **Group chat names:** a message could be sent in another player's name; its
+  author must now be the one who signed it.
+- **Dropped peers:** a peer added by address was not dialled again after its
+  connection dropped, until the app restarted.
+- The installed app shipped without its ship, location, and star map data.
+- **Shared notes:** another player could overwrite one of your notes, or sign one in
+  someone else's name; a note now counts as its signer's, and only its author can
+  revise it. Editing your own note was refused while your identity was unlocked.
+  Sharing says so when the note could not be sent.
+- **High CPU and a laggy window:** every register change rewrote its whole
+  collection at once and kept each past copy in memory, so a few thousand chat
+  messages held a core busy and memory kept growing. Changes now share spaced
+  writes, no past copies are kept, and chat is grouped by channel once per change.
+  The 3D map draws only when something moves (it redrew at 60 fps), and
+  display-only refreshes stop while the window is hidden.
+- **Signing in to a relay from the app** uses the player's own Fabric identity
+  again. After the last `@fabric/core` update a relay saw a separate key made for
+  that site, so groups, missions, officer rights, and hosted chat did not
+  recognise the player.
+- **Payment channels (off by default):** inbound channels need
+  `market.channels.payoutAddress`, where this node's balance is paid on close;
+  without it they are refused. Channel payments release a document exchange's
+  secret again, only when the payment covers the price.
+- **Lost records:** a register collection over 2 MiB was no longer saved, and
+  intel, linked signers, and group memberships were not loaded at start.
 - **Two-player missions and payouts across nodes:** a group's Share invite (open,
   no invitee) now admits the player who accepts it on the inviter's node too;
   members open private group pages and see DMs without a session on desktop;
@@ -22,7 +62,37 @@ All notable changes to this project will be documented in this file.
   mission's amount; any surplus on the shared escrow address returns to it.
   `payouts.rpc` (or `SC_PAYOUTS_RPC`) accepts a bitcoind URL or cookie file.
 
+### Added
+- **Ships**: stats for every ship and ground vehicle, opened with **Browse ships** on the
+  Fleets page or from any ship in a fleet. Sort by speed, cargo, guns, shields, or price;
+  a ship's page lists its size, crew, flight, quantum, firepower, defence, and cost, and
+  every component it comes with. **Components** covers guns, shields, power plants,
+  coolers, quantum drives, radars, missiles, and more, with where to buy them and which
+  ships carry them. Both are in the main search bar ("polaris", "s3 military shield") and
+  work in Offline Mode. Data for game version 5.0.0 from the Star Citizen Wiki API.
+- The ship list for fleets and presence gained 30 ships. No earlier name was lost, and a
+  name shared with a special edition ("polaris") now means the plain ship.
+
 ### Changed
+- **Wallet joined the rest of the app** and left the menu. The identity menu shows your
+  personal balance (and which test network it is on); it opens your wallet. **Groups**
+  has a **Treasuries** view with every group's vault and withdrawals, and **Missions**
+  an **Escrows** filter with the payout status, cancelled missions included. Escrow and
+  payout notices open their mission. The identity menu is shorter: online state and
+  status text share a row.
+- **Network moved into Settings, and the live feed to Home:** Settings → Network holds
+  the connection options, Peers, and (Advanced mode) Messages. **Live feed** is a Home
+  view, and fills Home while the game is not sending live readings; the feature list
+  is under **Features**. Old `#network…`, `#live`, and `#peers` links still work. In
+  Offline Mode the feed shows only this computer's Game.log.
+- **Fleets moved into Groups:** the Groups page switches between Groups and Fleets, and
+  going back returns to the group you had open. Every fleet feature and old fleet link
+  still works. Offline Mode hides Groups, so there Fleets stays in the menu. **Open** on a
+  fleet on a group's own page works again.
+- **Intel moved into the rest of the app** and no longer has its own tab. **Map** has
+  an Intel view with everything, lists current threats, and rings them on the system
+  map. Location pages, contacts, and group pages show and add the records that
+  concern them. Old Intel links still work, and an intel notification opens the record.
 - **Linked signers (D-022, supersedes D-013):** linking Passport, a Hub, or
   another GoonCitizen is now delegation — signed Fabric frames (link offer,
   grant, revoke, request, result) per `@fabric/core` `docs/DELEGATION.md`.
@@ -46,12 +116,30 @@ All notable changes to this project will be documented in this file.
   before this change are restored from the seed.
 
 ### Added
+- **Calendar:** plan events for yourself or a group, in month, week, and list views.
+  Group events can have roles with slots; members answer going, maybe, or can't make
+  it, and a full role keeps a standby line that moves up when someone leaves. Events
+  can repeat, and one date can be cancelled alone. You are reminded 15 minutes before
+  and at the start. Your Discord server's scheduled events show alongside.
+- **Pop-out cards:** each cockpit card and the contact card open in a window of their
+  own to drag to another display. **Pin** keeps one on top, holds it in place, and
+  reopens it there at the next start.
+- **Contacts:** a tab with your fellow group members, known peers, and anyone you
+  add by key. Set a standing from −10 to +10 for each (EVE-style, one click or a
+  slider), also from profiles and Chat hover cards. Standings stay on this
+  computer, and colour the overlay map ahead of any score a peer sends. Notes on a
+  contact can be shared with a group or a person.
+- **Live cockpit on Home:** with game telemetry on, Home shows your ship, shields
+  by side, flight, navigation, vitals, contract, and warnings, refreshed every
+  second. It only reads, and the readings stay on your computer. Home now fits the
+  window: Overview, Missions, Quantum, Pilots, Features, and Filters open over the
+  cockpit from the toolbar, and each figure in the stat row opens its details.
 - **Group voice:** Opt-in Federation-group voice with push-to-talk (**Shift+Tab**,
   rebindable from Chat ⚙ → Voice or Settings → Voice). Uncheck Push-to-talk for
   voice activity. Desktop captures the bind while another app is focused (hold
   via OS key-state poll). Overlay shows joined voice status with a lighter HUD
-  so the game stays visible. Signaling inherits Hub `https://hub.fabric.pub`
-  WebRTC RPC; RTP stays in the renderer. Active-voice bar is bottom-left on
+  so the game stays visible. Audio stays in the renderer and goes
+  directly between players. Active-voice bar is bottom-left on
   `--chrome-inset`. Join uses the unlocked wallet session (and, on desktop, that
   wallet even when `FABRIC_XPRV` is the process publishing identity) so a group
   you created is not 403 `forbidden: members only`.

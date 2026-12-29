@@ -18,6 +18,8 @@
  */
 
 const React = require('react');
+const { readAppHash } = require('../functions/appHash');
+const { visibleInterval } = require('../functions/visibleInterval');
 const { currentViewer } = require('../functions/goonCitizenClientEnvironment');
 const MissionOutcomesChart = require('./MissionOutcomesChart');
 const { isMissionApprover, isMyMission } = require('../functions/missionRole');
@@ -104,19 +106,21 @@ class Missions extends React.Component {
       reviewNote: {},
       // Hide cancelled register rows by default — clutter from probes / abandoned drafts.
       showCancelled: false,
-      // all | mine | posted | gamelog
-      sourceFilter: 'all'
+      // all | mine | posted | gamelog | escrow (`#missions?view=escrows`)
+      sourceFilter: readAppHash().query.view === 'escrows' ? 'escrow' : 'all',
+      // Payout backend: ledger or bitcoin, network, and fee.
+      backend: null
     };
-    this._timer = null;
+    this._stopTimer = null;
   }
 
   componentDidMount () {
     this.connect();
-    this._timer = setInterval(() => this.refresh(), 8000);
+    this._stopTimer = visibleInterval(() => this.refresh(), 8000);
   }
 
   componentWillUnmount () {
-    if (this._timer) clearInterval(this._timer);
+    if (this._stopTimer) this._stopTimer();
   }
 
   headers () {
@@ -138,10 +142,43 @@ class Missions extends React.Component {
         fetch(`${BASE}/applications`).then((r) => r.json()).catch(() => ({ data: [] })),
         fetch(`${BASE}/claims`).then((r) => r.json()).catch(() => ({ data: [] }))
       ]);
+      if (this.state.sourceFilter === 'escrow') this.loadBackend();
       this.setState({ missions: m.data || [], groups: g.data || [], applications: a.data || [], claims: c.data || [], loading: false });
     } catch (e) {
       this.setState({ loading: false, error: e.message });
     }
+  }
+
+  async loadBackend () {
+    try {
+      const res = await fetch(`${BASE}/wallet`, { headers: this.headers() });
+      if (res.ok) this.setState({ backend: (await res.json()).data });
+    } catch (_) { /* the rows still show each escrow */ }
+  }
+
+  showEscrows () {
+    this.setState({ sourceFilter: 'escrow' });
+    this.loadBackend();
+  }
+
+  copy (text) {
+    try { navigator.clipboard.writeText(text); this.setState({ notice: 'Copied.' }); } catch (_) { /* no clipboard */ }
+  }
+
+  /** What holds the rewards on this node, above the escrow list. */
+  renderBackend () {
+    const w = this.state.backend;
+    if (this.state.sourceFilter !== 'escrow' || !w) return null;
+    const item = (name, value) => React.createElement('span', null, name + ' ', React.createElement('b', { style: { color: 'var(--text)' } }, value));
+    return React.createElement('div', { className: 'mi-filter mi-backend' },
+      item('Payouts', w.mode === 'disabled' ? 'off' : w.mode),
+      item('network', w.network || '—'),
+      item('fee', w.feeSats != null ? SATS(w.feeSats) : '—'),
+      React.createElement('span', { style: { flexBasis: '100%', lineHeight: 1.5 } }, w.mode === 'disabled'
+        ? 'Payouts are turned off on this Fabric node, so it cannot create or pay out escrows.'
+        : w.mode === 'ledger'
+        ? 'Ledger mode: mission rewards are recorded and auditable but not held on-chain. Connect a regtest or signet Bitcoin Core node to this Fabric node to escrow rewards and pay them out here.'
+        : 'Rewards are locked to the mission authorities on this node, not held by the Hub. Approval signatures release them.'));
   }
 
   async post (path, payload) {
@@ -278,7 +315,8 @@ class Missions extends React.Component {
         React.createElement('span', { style: { color: 'var(--muted)' } }, `${e.threshold}-of-${(e.keys || []).length} · ${e.network} · ${e.mode}`)
       ),
       e.address
-        ? React.createElement('div', null, 'fund: ', React.createElement('code', null, e.address))
+        ? React.createElement('div', null, 'fund: ', React.createElement('code', null, e.address), ' ',
+          React.createElement('button', { type: 'button', className: 'mi-btn', onClick: () => this.copy(e.address) }, 'Copy'))
         : React.createElement('div', { style: { color: 'var(--muted)' } }, 'ledger obligation — settles out-of-band (connect bitcoind for on-chain escrow)'),
       e.status === 'payable' && groupPayee
         ? React.createElement('div', null,
@@ -628,6 +666,7 @@ class Missions extends React.Component {
     const sourceFilter = this.state.sourceFilter || 'all';
     const visible = (this.state.missions || []).filter((m) => {
       if (!m) return false;
+      if (sourceFilter === 'escrow') return !!m.escrow; // coins may still sit in a cancelled mission
       if (m.status === 'cancelled' && !this.state.showCancelled) return false;
       if (sourceFilter === 'gamelog' && m.source !== 'gamelog') return false;
       if (sourceFilter === 'posted' && m.source === 'gamelog') return false;
@@ -680,6 +719,11 @@ class Missions extends React.Component {
             className: sourceFilter === 'gamelog' ? 'on' : '',
             onClick: () => this.setState({ sourceFilter: 'gamelog' })
           }, `From log (${fromLog.length})`),
+          React.createElement('button', {
+            type: 'button',
+            className: sourceFilter === 'escrow' ? 'on' : '',
+            onClick: () => this.showEscrows()
+          }, `Escrows (${(this.state.missions || []).filter((m) => m && m.escrow).length})`),
           cancelled.length
             ? React.createElement('button', {
               type: 'button',
@@ -690,6 +734,7 @@ class Missions extends React.Component {
               : `Show cancelled (${cancelled.length})`)
             : null
         ),
+        this.renderBackend(),
         this.renderCreate(),
         this.state.error ? React.createElement('div', { className: 'mi-body' }, React.createElement('div', { className: 'mi-err' }, this.state.error)) : null,
         this.state.notice ? React.createElement('div', { className: 'mi-body' }, React.createElement('div', { className: 'mi-ok' }, this.state.notice)) : null,
@@ -702,7 +747,7 @@ class Missions extends React.Component {
           : React.createElement('div', { className: 'mi-body', style: { color: 'var(--muted)', fontStyle: 'italic' } },
             this.state.loading
               ? 'loading…'
-              : (cancelled.length && !this.state.showCancelled
+              : sourceFilter === 'escrow' ? 'No escrows yet — attach a Bitcoin reward when creating a mission.' : (cancelled.length && !this.state.showCancelled
                 ? 'No open missions — show cancelled to review closed ones.'
                 : (sourceFilter === 'mine'
                   ? 'No missions of yours in this list — create one, apply, or wait for a completion to review.'

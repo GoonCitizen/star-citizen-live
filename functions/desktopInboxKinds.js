@@ -22,7 +22,8 @@ const DESKTOP_INBOX_KINDS = Object.freeze([
   'WalletEscrow',
   'WalletPayout',
   'WalletWithdrawal',
-  'DelegationRequest'
+  'DelegationRequest',
+  'EventReminder'
 ]);
 
 const DESKTOP_INBOX_KIND_SET = new Set(DESKTOP_INBOX_KINDS);
@@ -54,6 +55,7 @@ function isDesktopInboxKind (kind) {
 function shouldDesktopToast (row) {
   if (!row || !isDesktopInboxKind(row.kind)) return false;
   if (row.status === 'pending' && row.actionable) return true;
+  if (row.kind === 'EventReminder') return row.status === 'pending';
   if (DESKTOP_DECISION_KIND_SET.has(row.kind) &&
       (row.status === 'accepted' || row.status === 'rejected')) {
     return true;
@@ -106,6 +108,8 @@ function desktopNotifyMeta (kind) {
       return { title: 'Group withdrawal', notifyKind: 'walletwithdrawal' };
     case 'DelegationRequest':
       return { title: 'Signing request', notifyKind: 'delegationrequest' };
+    case 'EventReminder':
+      return { title: 'Event reminder', notifyKind: 'eventreminder' };
     default:
       return { title: 'Notification', notifyKind: 'inbox' };
   }

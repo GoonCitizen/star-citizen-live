@@ -11,19 +11,18 @@ const OFFLINE_ERROR = 'Offline Mode is on — networking and sharing are off';
 
 /**
  * Dashboard tabs and hash aliases whose job is the mesh, Discord, Hub, or a share.
- * Home, Missions, Map, Fleets, and Library stay (local play).
+ * Home (with the local live feed), Missions, Map, Fleets, and Library stay (local play).
  */
 const HIDDEN_TABS = new Set([
   'chat',
   'groups',
   'network',
   'wallet',
+  'treasuries',
   'documents',
   'notifications',
   'peers',
   'messages',
-  'live',
-  'feed',
   'signers'
 ]);
 

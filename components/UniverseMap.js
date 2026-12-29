@@ -217,6 +217,7 @@ class UniverseMap extends React.Component {
       height: h,
       embedded: true,
       hideTools: true,
+      threats: this.props.threats,
       onSystemChange: (code) => this.goSystem(code),
       onSelect: (pt) => this.onSelect(pt)
     });

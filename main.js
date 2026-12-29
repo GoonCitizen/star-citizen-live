@@ -21,6 +21,7 @@ const http = require('http');
 
 const { BRAND_NAME } = require('./constants');
 const LiveRelay = require('./services/LiveRelay');
+const PopOutCards = require('./services/PopOutCards');
 const { resolveLogFile } = require('./functions/locate');
 const identityLib = require('./functions/identity');
 const identityStore = require('./functions/identityStore');
@@ -47,6 +48,8 @@ try {
 
 let mainWindow = null;
 let overlayWindow = null;
+/** Windows for popped-out cards; null until the relay is up. */
+let cardWindows = null;
 let tray = null;
 let starCitizenService = null;
 let activePort = null;
@@ -302,7 +305,15 @@ async function approveFabricSignRequest (prompt = {}) {
 function hideMainWindow () {
   if (!mainWindow) return;
   mainWindow.hide();
-  if (process.platform === 'darwin' && app.dock) app.dock.hide();
+  hideDockIfIdle();
+}
+
+/** Without a dock icon macOS can hide the card windows too, so keep it for them. */
+function hideDockIfIdle () {
+  if (process.platform !== 'darwin' || !app.dock || isQuitting) return;
+  if (cardWindows && cardWindows.size) return;
+  if (mainWindow && mainWindow.isVisible()) return;
+  app.dock.hide();
 }
 
 function quitApp () {
@@ -446,7 +457,7 @@ function createWindow (port) {
       if (isDev) mainWindow.focus();
     } else {
       console.log('[ELECTRON]', '[STATUS]', 'Started hidden (tray only)');
-      if (process.platform === 'darwin' && app.dock) app.dock.hide();
+      hideDockIfIdle();
     }
   });
 
@@ -598,6 +609,27 @@ function syncOverlayFromSettings () {
   if (enabled && activePort) createOverlayWindow(activePort);
   else destroyOverlayWindow();
   rebuildTrayMenu();
+}
+
+/** Card windows, with the pinned ones back where they were. */
+function startCardWindows (port) {
+  if (cardWindows) return;
+  cardWindows = new PopOutCards({
+    BrowserWindow,
+    screen: electron.screen,
+    preload: path.join(__dirname, 'preload-card.js'),
+    icon: resolveAppIcon(),
+    onEmpty: hideDockIfIdle,
+    // Not an allowlisted setting: `GET /settings` must not list pinned contacts.
+    load: () => {
+      const record = appStore && appStore.get('settings', 'popOutCards');
+      return record && record.value;
+    },
+    save: (value) => {
+      if (appStore) appStore.put('settings', 'popOutCards', { id: 'popOutCards', value });
+    }
+  });
+  cardWindows.start(port);
 }
 
 function sendVoicePtt (held) {
@@ -827,6 +859,7 @@ if (gotLock) {
       applyIdentityToService();
       applySnapshotCaptureToService();
       createWindow(activePort || servicePort());
+      startCardWindows(activePort || servicePort());
       syncOverlayFromSettings();
       syncVoicePttFromSettings();
       if (earlyFabricUrl) {
@@ -859,6 +892,7 @@ if (gotLock) {
 
   app.on('before-quit', async () => {
     isQuitting = true;
+    if (cardWindows) cardWindows.stop();
     if (tray) {
       tray.destroy();
       tray = null;
@@ -1362,6 +1396,16 @@ ipcMain.handle('set-group-overlay', async (_e, enabled) => {
   return setGroupOverlayEnabled(!!enabled);
 });
 
+ipcMain.handle('card:open', (event, card) => {
+  if (!cardWindows || !mainWindow || event.sender !== mainWindow.webContents) return { ok: false };
+  return cardWindows.open(card);
+});
+
+// Each answers only for the card window that asked.
+ipcMain.handle('card:get', (event) => (cardWindows ? cardWindows.stateOf(event.sender) : null));
+ipcMain.handle('card:set-pinned', (event, pinned) => (cardWindows ? cardWindows.setPinned(event.sender, pinned) : null));
+ipcMain.handle('card:close', (event) => { if (cardWindows) cardWindows.close(event.sender); });
+
 ipcMain.on('overlay:ignore-mouse', (event, ignore) => {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   if (event.sender !== overlayWindow.webContents) return;
@@ -1436,6 +1480,7 @@ ipcMain.handle('restart-service', async () => {
   if (mainWindow && activePort) {
     await mainWindow.loadURL(`http://127.0.0.1:${activePort}/`);
   }
+  if (cardWindows && activePort) cardWindows.reload(activePort);
   return { success: true, port: activePort };
 });
 

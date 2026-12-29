@@ -528,7 +528,8 @@ async function resolveEventIds (opts = {}) {
  * @param {object} store
  * @param {string} guildId
  * @param {Array<object>} events
- * @param {object} [meta]
+ * @param {object} [meta] `complete: true` when `events` is all Discord has: rows it
+ *   no longer lists have ended or were deleted there, and are marked completed
  * @returns {object|null}
  */
 function foldScheduledEvents (store, guildId, events, meta = {}) {
@@ -546,6 +547,12 @@ function foldScheduledEvents (store, guildId, events, meta = {}) {
     if (!clean) continue;
     const prior = byId.get(clean.id);
     byId.set(clean.id, prior ? Object.assign({}, prior, clean) : clean);
+  }
+  if (meta.complete === true) {
+    const listed = new Set((events || []).map((e) => String(e && e.id)));
+    for (const [id, row] of byId) {
+      if (!listed.has(id) && (row.status === 1 || row.status === 2)) byId.set(id, Object.assign({}, row, { status: 3, statusName: STATUS[3] }));
+    }
   }
   const observedAt = isoNow(meta.observedAt);
   const list = Array.from(byId.values()).sort((a, b) =>

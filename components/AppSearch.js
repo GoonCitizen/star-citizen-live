@@ -224,7 +224,7 @@ class AppSearch extends React.Component {
     if (!q) {
       return React.createElement('div', { className: 'app-search-drop' },
         React.createElement('div', { className: 'app-search-hint' },
-          'Search people, notes, Discord servers, Fabric groups, missions, fleets, and chat packs on this node.')
+          'Search people, notes, Discord servers, Fabric groups, missions, fleets, ships, components, and chat packs on this node.')
       );
     }
     if (this.state.loading && !hits.length) {

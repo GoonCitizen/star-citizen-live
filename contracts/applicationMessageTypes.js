@@ -126,12 +126,21 @@ const APP_CONTRACT_BODY_TYPES = Object.freeze({
    */
   DeviceDataShare: 'DeviceDataShare',
   /**
-   * Federation group voice presence. Ephemeral; not frozen into genesis
-   * messageTypes and not Statechain-journaled. SDP/ICE is Hub WebRTC, not these frames.
+   * Federation group voice. Ephemeral; not frozen into genesis messageTypes
+   * and not Statechain-journaled. `GroupVoiceSignal` is call setup (SDP/ICE)
+   * sealed to its one recipient.
    */
   GroupVoiceJoin: 'GroupVoiceJoin',
   GroupVoiceLeave: 'GroupVoiceLeave',
-  GroupVoiceSpeaking: 'GroupVoiceSpeaking'
+  GroupVoiceSpeaking: 'GroupVoiceSpeaking',
+  GroupVoiceSignal: 'GroupVoiceSignal',
+  /**
+   * Chat catch-up: which recent messages a node has, and the ones it lacked,
+   * sealed to it. Under a group contract for group chat, under GoonCitizen for
+   * direct messages. Not frozen into genesis messageTypes, not journaled.
+   */
+  ChatSyncRequest: 'ChatSyncRequest',
+  ChatSyncReply: 'ChatSyncReply'
 });
 
 const CONTRACT_BODY_TYPES = Object.freeze(Object.assign(

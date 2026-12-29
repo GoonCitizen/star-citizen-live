@@ -544,6 +544,12 @@ class StarMap extends React.Component {
         ship: m.ship && (m.ship.name || m.ship.slug)
       });
     }
+    const threatMarks = [];
+    for (const row of this.props.threats || []) {
+      const place = row.location;
+      const hit = place && (matchPoint(lookup, place.slug) || matchPoint(lookup, place.name));
+      if (hit) threatMarks.push(Object.assign({ row }, hit));
+    }
     const h = Number(this.props.height) || 280;
     return React.createElement('svg', {
       className: 'smap-canvas',
@@ -587,7 +593,19 @@ class StarMap extends React.Component {
       strokeWidth: 0.25,
       kind: 'member',
       title: [p.label, p.ship].filter(Boolean).join(' · ')
-    }))
+    })),
+    // A ring, so the place underneath keeps its own look and click.
+    threatMarks.map((p, i) => React.createElement('circle', {
+      key: 't-' + i,
+      className: 'smap-threat',
+      cx: toPct(p.nx),
+      cy: toPct(p.ny),
+      r: 2.6,
+      fill: 'none',
+      stroke: /^(high|critical)$/.test(p.row.threat) ? '#f85149' : '#d29922',
+      strokeWidth: 0.5,
+      style: { pointerEvents: 'none' }
+    }, React.createElement('title', null, `${p.row.location.name}: ${p.row.reports} current report(s)`)))
     );
   }
 

@@ -64,8 +64,8 @@ LiveRelay **composes** `@fabric/core` Store + Peer. It does **not** subclass Hub
 and does **not** host Hub JSON-RPC or WebRTC *signaling*. It **is** a JSON-RPC
 *client* of public Hub `https://hub.fabric.pub` (`RegisterWebRTCPeer` /
 `ListWebRTCPeers` / `SendWebRTCSignal`) so Node phone and desktop can advertise
-Fabric `:7777` LAN candidates **and** Federation group-voice ICE (coordinator
-only — no RTP on Hub or LiveRelay).
+Fabric `:7777` LAN candidates. Group voice does not use the Hub: call setup
+travels sealed over the group contract, and no audio passes through LiveRelay.
 
 ---
 
@@ -92,6 +92,8 @@ Exposed as `window.electronAPI`:
 | `dialog:*` | Native folder / log / fleet JSON pickers |
 | `notify:show` + `notify:action` / `notify:click` | OS notifications |
 | `voice:set-ptt-bind` / `voice:ptt` | Global PTT hold (default Shift+Tab); OS key-state poll while another app is focused |
+| `card:open` | Pop a dashboard card out into its own window (`services/PopOutCards.js`); main window only |
+| `card:get` / `card:set-pinned` / `card:close` | A card window's own pin and close, as `window.cardAPI` (`preload-card.js`); no identity bridge |
 | `get-service-status` / `restart-service` / `set-open-at-login` / group overlay | Shell, not the register |
 
 The SPA still `fetch`es `/services/star-citizen/chat/messages`, `/groups`,
@@ -283,6 +285,7 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `POST` | `/strings/install` | `{ dir \| channel }`; writes global.ini + user.cfg `g_language`. Desktop only. |
 | `POST` | `/strings/uninstall` | `{ dir \| channel }`; restores what install replaced. Desktop only. |
 | `GET` `DELETE` | `/telemetry` | Session; SC 5.0 game telemetry status, walkthrough steps, live summary (`?probe=0` skips the port check). `DELETE` = stop, forget the passphrase, delete the journal. Desktop only (hosted / Android 400). The live summary stays local; derived events are shared as the `telemetry` SCEventBatch collection only when log sharing is on. See `docs/STAR-CITIZEN-TELEMETRY.md`. |
+| `GET` | `/telemetry/live` | Session; `{ consent, state, ageMs, live, events }` for the Home cockpit's one-second refresh (no port probe). Desktop only; the live summary stays local. |
 | `GET` | `/telemetry/journal` | Session; `?limit=`. Local telemetry events, newest last. |
 | `POST` | `/telemetry/consent` | `{ accept: true }`; agree to the telemetry disclosure. |
 | `POST` | `/telemetry/dismiss` | Hide the dashboard setup prompt. |
@@ -306,19 +309,20 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `GET` `POST` | `/chat/messages` | Session; hosted POST needs Schnorr envelope. |
 | `POST` | `/chat/messages/:id/pin` | |
 | `POST` | `/chat/messages/:id/receipt` | Delivery ACK (HTTP fallback). |
+| `POST` | `/chat/history` | `{ channel, before }`: ask online members (or the other person in a direct conversation) for messages up to `before`. Answers `{ connected, added }` once they are stored; read them with `GET /chat/messages?before=`. |
 | `GET` | `/delivery/:hash` | Delivery summary (no `_requireSession`). |
 | `POST` | `/delivery/:hash/receipt` | Desktop prefers IPC `fabric.deliveryReceipt`. |
 | `GET` `POST` | `/groups` | Hosted GET lists public (+ member) groups only. |
 | `GET` `POST` | `/groups/:id/share` | Opaque `fabric:` GroupOffer. |
 | `POST` | `/groups/share/ingest` | |
-| `GET` | `/voice` | Local group-voice snapshot (Hub signaling via hub.fabric.pub). |
-| `GET` | `/voice/signals` | Drain inbound Hub WebRTCSignal for the renderer mesh. |
+| `GET` | `/voice` | Local group-voice snapshot. `unreachable`: no Fabric peer connected. `ended`: why a stay ended by itself (`full`, `moved`). `relayServers`: TURN servers, for this node's own page only. |
+| `GET` | `/voice/signals` | Take the call setup that members of the room sent to this player. Polled by the page; a stay ends 150 s after the last poll. |
 | `POST` | `/voice/leave` | Leave the current Fabric voice room. |
 | `POST` | `/voice/ptt` | Optional speaking presence while PTT is held. |
 | `GET` `POST` | `/groups/:id/voice` | Room snapshot; POST join/leave/signal/speaking on subpaths. |
-| `POST` | `/groups/:id/voice/join` | Members only. Publishes GroupVoiceJoin + Hub RegisterWebRTCPeer. |
+| `POST` | `/groups/:id/voice/join` | Members only. Publishes GroupVoiceJoin, repeated every 10 s; members silent for 35 s are dropped. |
 | `POST` | `/groups/:id/voice/leave` | |
-| `POST` | `/groups/:id/voice/signal` | Opaque SDP/ICE to Hub SendWebRTCSignal. |
+| `POST` | `/groups/:id/voice/signal` | SDP/ICE for one member of the room, sealed to them as GroupVoiceSignal. 502 when it cannot be sent. |
 | `POST` | `/groups/:id/voice/speaking` | Ephemeral GroupVoiceSpeaking. |
 | `POST` | `/groups/:id/invites` | FederationContractInvite. Same signed AMP bytes as the `fabric:` clipboard clip; mesh relay does not re-sign. Direct invites set `inviteePubkey` (accept/ingest gated to that key). |
 | `POST` | `/groups/:id/invites/:inviteId/accept` | |
@@ -335,10 +339,24 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `GET` | `/groups/:id/wallet` | Named federation vault (core `Federation`): signers k-of-n, previous vaults. |
 | `GET` `POST` | `/groups/:id/withdrawals` | Any signer requests `{ destinationAddress, amountSats, feeSats }`; signs it too. |
 | `POST` | `/groups/:id/withdrawals/:id/signatures` | Signer approves; broadcast at threshold. |
-| `GET` `POST` | `/notes` | Session. |
-| `POST` | `/notes/:id/share` | |
+| `GET` `POST` | `/calendar` | Session. Occurrences in `from`…`to` (ISO, ≤100 days), `groupId?`; includes Discord events (`source: discord`, read-only) for the local operator. `POST { title, startsAt, endsAt, timeZone, repeat, until, category, place, body, roles, groupId? }` → `{ event, published }`. |
+| `GET` `PUT` `DELETE` | `/calendar/:id` | `on=<occurrence>` picks a date. Author edits the series; `DELETE` cancels a group event (`on` = one date) or deletes a personal one. |
+| `POST` | `/calendar/:id/response` | `{ occurrence, answer: going\|maybe\|declined\|none, roleId? }` → `CalendarResponseShare` on the Group contract. |
+| `GET` `POST` | `/contacts` | Session. Group members, known peers, and added people with the caller's private standing; `POST { actor, handle?, standing? }` adds one. |
+| `GET` `PUT` `DELETE` | `/contacts/:id` | Fabric pubkey or `discord:<id>`. `PUT { standing, handle }`: standing −10…+10, `null` clears. `DELETE` forgets the standing and name, not the notes. |
+| `GET` `POST` | `/notes` | Session. `subject` covers every key of that person. |
+| `POST` | `/notes/:id/share` | Author only. `published: false` when nothing was sent; 503 in Offline Mode. |
 | `POST` | `/notes/:id/pin` | |
 | `GET` `PUT` | `/notes/:id` | |
+| `GET` `POST` | `/intel` | Session. Bookmarks / contact reports / intel notes; filters `kind`, `location`, `system`, `tag`, `category`, `subject`, `minThreat`, `groupId`, `q`, `active`, `archived`. |
+| `GET` | `/intel/board` | Current contact reports + per-location rollup. |
+| `GET` | `/intel/meta` | Kinds, threats, categories. |
+| `POST` | `/intel/coordinates` | Parse `/showlocation` text `{ text }` → coords, zone, nearest records. |
+| `GET` | `/intel/export` | `IntelBundle` JSON (`mine=1`). |
+| `POST` | `/intel/import` | `IntelBundle` → fresh private records. |
+| `POST` | `/intel/:id/share` | `{ groupId }` → `IntelShare` on that Group contract. |
+| `GET` | `/intel/:id/nearby` | Records with coordinates, nearest first. |
+| `GET` `PUT` `PATCH` `DELETE` | `/intel/:id` | Author edits; pin / archive on any record; delete of a shared record retracts it. |
 | `GET` `POST` | `/local-groups` | Session. |
 | `POST` | `/local-groups/:id/members` | |
 | `DELETE` | `/local-groups/:id/members/:actor` | |
@@ -364,6 +382,7 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `POST` | `/claims/:id/validate` | |
 | `GET` | `/validations` | Hosted: Bearer. |
 | `GET` | `/audit` | Hosted: Bearer. Mission register audit. |
+| `GET` | `/knowledge` `/knowledge/:collection` `/knowledge/:collection/:slug` | Reference collections (`ships`, `components`): descriptions, table rows (`?category=`), one record with fittings. Public data. |
 | `GET` | `/wallet` | Escrow summary + bitcoin runtime (no adminToken). |
 | `GET` | `/activities` `/players` `/logins` `/vehicles` `/kills` `/incaps` `/deaths` `/missionlog` `/notifications` `/messages` | Session. Gameplay collections (`/messages` ≠ chat). |
 | `POST` | same collections except `messages`, `logins`, `notifications`, `incaps`, `deaths` | Unsigned local; hosted needs `ingest.httpEnable`. |
@@ -572,6 +591,7 @@ not the bot bridge.
 | Open Chat, list messages | `fetch` HTTP GET | Store read | none |
 | Send global chat | HTTP POST `/chat/messages` | ChatManager persist | `P2P_CHAT_MESSAGE` |
 | Send group chat | same HTTP | persist | `GroupChat` `CONTRACT_MESSAGE` on the group contract |
+| Fetch missed chat | none; on connect and every 15 min | verified, then persisted with `lateAt` | `ChatSyncRequest` / sealed `ChatSyncReply` on the group contract, or on GoonCitizen for direct messages |
 | Create group | HTTP POST `/groups` | GroupManager | `CONTRACT_PUBLISH` genesis |
 | Share public group | HTTP GET/POST `…/share` | sign opaque Message | optional relay; clipboard `fabric:` |
 | Share mission | HTTP GET/POST `…/missions/:id/share` | sign opaque MissionBroadcast | optional relay; clipboard `fabric:`; Import… → offer |

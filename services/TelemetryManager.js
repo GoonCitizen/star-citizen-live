@@ -48,6 +48,35 @@ function round (n, places = 2) {
   return Math.round(n * f) / f;
 }
 
+/** Ship warning lights by schema name; only the ones that are lit are kept. */
+const WARNINGS = {
+  misl: 'Missile incoming',
+  hit: 'Taking hits',
+  prox: 'Proximity',
+  shld: 'Shields',
+  pwr: 'Power',
+  thr: 'Thrusters',
+  wpn: 'Weapons',
+  cool: 'Coolers',
+  qdrv: 'Quantum drive',
+  radr: 'Radar'
+};
+
+/**
+ * Lit warning lights, most urgent first: `{ id, label, level, flashing }`.
+ * @param {Object} [annunciators] VehicleAnnunciator
+ * @returns {Array<Object>}
+ */
+function warnings (annunciators) {
+  if (!annunciators) return [];
+  const out = [];
+  for (const id of Object.keys(WARNINGS)) {
+    const m = /^(minor|major)_(flashing|on)$/.exec(String(annunciators[id] || ''));
+    if (m) out.push({ id, label: WARNINGS[id], level: m[1], flashing: m[2] === 'flashing' });
+  }
+  return out.sort((a, b) => (a.level === b.level ? 0 : (a.level === 'major' ? -1 : 1)));
+}
+
 function placeName (loc) {
   if (!loc) return null;
   return loc.display_name || loc.id || null;
@@ -107,6 +136,11 @@ function summarize (frame, contract = null) {
         heartRate: round(v.heart_rate, 0),
         intoxication: v.intoxication_level || 0
       },
+      environment: a.environment ? {
+        temperature: round(a.environment.external_temperature, 0),
+        radiationRate: round(a.environment.ambient_radiation_rate, 1),
+        breathable: !!a.environment.breathable_atmosphere
+      } : null,
       contract: st.tracked_contract
         ? Object.assign({ revision: contract ? contract.revision : st.tracked_contract.revision }, contract && contract.details ? {
             id: contract.details.contract_id || null,
@@ -132,6 +166,9 @@ function summarize (frame, contract = null) {
       type: vs.type || null,
       health: round(vs.health),
       shields: vs.shields ? round(vs.shields.level) : null,
+      // Front, back, left, right; 1 (bubble), 2 or 4 entries.
+      shieldFaces: vs.shields ? (vs.shields.faces || []).map((f) => round(f)) : [],
+      warnings: warnings(vs.annunciators),
       masterMode: vs.master_mode ? vs.master_mode.mode : null,
       landed: fl.state ? !!fl.state.is_landed : null,
       speed: round(ins.speed, 1),
@@ -140,8 +177,14 @@ function summarize (frame, contract = null) {
       hydrogen: round(ins.hydrogen_fuel),
       quantumFuel: round(ins.quantum_fuel),
       gForce: ins.g_meter ? round(ins.g_meter.current, 1) : null,
+      // The game always sends these two; they mean something only near a planet.
+      terrainAltitude: typeof ins.altitude === 'number' ? round(ins.radar_altitude, 0) : null,
+      verticalSpeed: typeof ins.altitude === 'number' ? round(ins.vertical_speed_indicator, 1) : null,
+      boost: ins.boost ? { engaged: !!ins.boost.engaged, reserves: round(ins.boost.reserves), critical: !!ins.boost.critical } : null,
       quantum: qt ? {
         state: qt.state,
+        spool: round(qt.spool_ratio),
+        calibration: round(qt.calibration_ratio),
         destination: placeName(qt.destination),
         etaSeconds: round(qt.eta_seconds, 0),
         remainingKm: typeof qt.remaining_distance_m === 'number' ? round(qt.remaining_distance_m / 1000, 0) : null
@@ -388,7 +431,7 @@ class TelemetryManager extends EventEmitter {
       dir: c.dir,
       userCfg: cfg.publicUserCfg(cfg.readUserCfgTelemetry(c.dir))
     }));
-    const clientState = this.client ? this.client.status.state : (this.consent && !cfg.readPassphrase(this.settingsDir) ? 'no-passphrase' : 'idle');
+    const clientState = this._clientState();
     const listening = opts.probe === false ? null : await probePort({ address: settings.address });
     const cfgOn = channels.some((c) => c.userCfg && c.userCfg.enabled === true);
     const hasPassphrase = !!cfg.readPassphrase(this.settingsDir);
@@ -408,6 +451,28 @@ class TelemetryManager extends EventEmitter {
       prompt: !this.consent && !settings.promptDismissedAt,
       live: this.live,
       events: this.recent.slice(-50)
+    };
+  }
+
+  _clientState () {
+    if (this.client) return this.client.status.state;
+    return this.consent && !cfg.readPassphrase(this.settingsDir) ? 'no-passphrase' : 'idle';
+  }
+
+  /**
+   * The live summary alone, for a display that refreshes every second:
+   * no port probe and no user.cfg reads. Stays on this computer.
+   * @returns {Object}
+   */
+  liveStatus () {
+    const received = this.live ? Date.parse(this.live.receivedAt) : NaN;
+    return {
+      type: 'TelemetryLive',
+      consent: this.consent,
+      state: this._clientState(),
+      ageMs: Number.isFinite(received) ? Math.max(0, Date.now() - received) : null,
+      live: this.live,
+      events: this.recent.slice(-30)
     };
   }
 

@@ -61,6 +61,9 @@ const CSS = `
   .fl-ship{font-size:12px;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:8px 10px;
     display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}
   .fl-ship .n{font-weight:600}
+  .fl-ship .n a{color:inherit;text-decoration:none}
+  .fl-ship .n a:hover{color:var(--accent)}
+  a.fl-btn{text-decoration:none}
   .fl-ship .s{color:var(--muted);font-size:11px;font-family:'Cascadia Code',Consolas,monospace;word-break:break-all}
   .fl-ship .ops{display:flex;gap:6px;align-items:center}
   .fl-ship .ops input{width:52px;background:var(--panel);border:1px solid var(--line);color:var(--text);
@@ -585,7 +588,9 @@ class Fleet extends React.Component {
             },
             React.createElement('div', null,
               React.createElement('div', { className: 'n' },
-                s.name || s.slug,
+                s.consolidated === 'type'
+                  ? s.name || s.slug
+                  : React.createElement('a', { href: '/#ships?id=' + encodeURIComponent(s.slug), title: 'Stats' }, s.name || s.slug),
                 s.type && s.consolidated !== 'type'
                   ? React.createElement('span', {
                     className: 'fl-tag peers',
@@ -917,6 +922,9 @@ class Fleet extends React.Component {
               type: 'button', className: 'fl-btn ghost', disabled: this.state.busy,
               onClick: () => this.pickNative()
             }, 'Import JSON…'),
+            React.createElement('a', {
+              className: 'fl-btn ghost', href: '/#ships', title: 'Stats for every ship, and the components they carry'
+            }, 'Browse ships'),
             React.createElement('input', {
               ref: this._fileRef,
               type: 'file',

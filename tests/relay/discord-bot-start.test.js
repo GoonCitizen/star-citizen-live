@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const Module = require('module');
 
+require('../helpers/cleanDiscordEnv');
 const LiveRelay = require('../../services/LiveRelay');
 const settingsStore = require('../../functions/settingsStore');
 

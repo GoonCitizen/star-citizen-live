@@ -38,6 +38,9 @@ const NOTIFICATION_KINDS = new Set([
   'WalletPayout',
   'WalletWithdrawal',
   'NoteShare',
+  'IntelShare',
+  'CalendarEvent',
+  'EventReminder',
   'DelegationRequest'
 ]);
 
@@ -569,6 +572,40 @@ function entryFromIdentityNote (note, action, actor) {
   });
 }
 
+/**
+ * Inbox row for an intel record shared out or received from a group.
+ * @param {object} rec IntelRecord
+ * @param {string} action `share` (sent) or `inbound` (received)
+ * @param {string} [actor]
+ * @returns {object|null}
+ */
+function entryFromIntel (rec, action, actor) {
+  if (!rec || !rec.id) return null;
+  const inbound = action === 'inbound';
+  const kindLabel = rec.kind === 'report' ? 'Contact report'
+    : (rec.kind === 'bookmark' ? 'Bookmark' : 'Intel note');
+  const where = rec.location && rec.location.name ? ` @ ${rec.location.name}` : '';
+  const threat = rec.kind === 'report' && rec.threat && rec.threat !== 'none'
+    ? ` [${String(rec.threat).toUpperCase()}]`
+    : '';
+  return normalizeEntry({
+    kind: inbound ? 'IntelShare' : 'IntelShared',
+    status: 'info',
+    actionable: false,
+    title: `${inbound ? kindLabel : 'Shared ' + kindLabel.toLowerCase()}${threat}: ${rec.title || ''}${where}`.slice(0, 200),
+    body: rec.body || '',
+    source: actor || rec.author || null,
+    handle: rec.authorHandle || null,
+    refs: {
+      intelId: rec.id,
+      kind: rec.kind,
+      location: rec.location ? rec.location.slug : null,
+      groupId: rec.shareGroupId || null
+    },
+    dedupeKey: `Intel:${rec.id}:${action}:${rec.revision || 1}`
+  });
+}
+
 function isNotification (row) {
   return !!(row && NOTIFICATION_KINDS.has(row.kind) && row.status !== 'self');
 }
@@ -706,6 +743,7 @@ function pendingCount (store) {
 }
 
 module.exports = {
+  entryFromIntel,
   INBOX_TYPE,
   NOTIFICATION_KINDS,
   MISSION_AUDIT_ACTIONS,

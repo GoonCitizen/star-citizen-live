@@ -206,26 +206,6 @@ describe('Dashboard chrome', () => {
       window.electronAPI = prev;
     }
   });
-
-  it('offers a Network settings cog that mounts embedded Fabric Network settings', () => {
-    const Settings = require('../../components/Settings');
-    const dash = new Dashboard({});
-    dash.state.tab = 'network';
-    dash.state.networkView = 'feed';
-    dash.state.online = true;
-    dash.state.status = 'ok';
-    const feed = dash.render();
-    const buttons = collect(feed, (n) => n && n.$$typeof === 'element' && n.type === 'button');
-    const cog = buttons.find((n) => n.props && n.props['aria-label'] === 'Network settings');
-    assert.ok(cog, 'missing Network settings cog');
-
-    dash.state.networkView = 'settings';
-    const settingsView = dash.render();
-    const mounted = findType(settingsView, Settings);
-    assert.ok(mounted.length >= 1);
-    assert.equal(mounted[0].props.embedded, true);
-    assert.equal(mounted[0].props.variant, 'network');
-  });
 });
 
 describe('Public shoutbox dock', () => {

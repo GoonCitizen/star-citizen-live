@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+require('../helpers/cleanDiscordEnv');
 const LiveRelay = require('../../services/LiveRelay');
 const { createIdentity, canonicalChatAuthor } = require('../../functions/identity');
 const { stubDiscordBot } = require('../helpers/discordBotStub');

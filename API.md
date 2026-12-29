@@ -1448,7 +1448,7 @@ Publish a compact cumulative game-state snapshot for Hub sidechain sync.
 <a name="FabricNetwork+publishGroupVoice"></a>
 
 ### fabricNetwork.publishGroupVoice(contractId, type, payload)
-Ephemeral group voice presence (Join / Leave / Speaking). Not journaled.
+Ephemeral group voice: presence, and call setup sealed to one member. Not journaled.
 
 **Kind**: instance method of [<code>FabricNetwork</code>](#FabricNetwork)  
 

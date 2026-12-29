@@ -47,7 +47,7 @@ module.exports = {
     // FABRIC_ADVERTISE_HOST (required on relay.goon.vc so it does not dial itself).
   },
 
-  // Personal Wallet tab (Hub-backed L1). Default **off** for mesh-leaf / public
+  // Personal wallet (Hub-backed L1, in the identity menu). Default **off** for mesh-leaf / public
   // relay copies — enable in settings/local.js only when you intentionally proxy
   // /services/star-citizen/bitcoin/* to a local Hub. Public relay.goon.vc leaves
   // this false (see docs/PRODUCTION.md).

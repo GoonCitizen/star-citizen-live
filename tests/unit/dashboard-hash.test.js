@@ -7,11 +7,13 @@ require('../helpers/installReactStub');
 const Dashboard = require('../../components/Dashboard');
 
 describe('Dashboard.resolveHash', () => {
-  it('maps legacy hashes onto Home / Network views', () => {
+  it('maps older hashes onto Home, the live feed, and Settings → Network', () => {
     assert.deepStrictEqual(Dashboard.resolveHash('', false), { tab: 'home', networkView: null });
     assert.deepStrictEqual(Dashboard.resolveHash('#analyze', false), { tab: 'home', networkView: null });
-    assert.deepStrictEqual(Dashboard.resolveHash('#live', false), { tab: 'network', networkView: 'feed' });
-    assert.deepStrictEqual(Dashboard.resolveHash('#feed', false), { tab: 'network', networkView: 'feed' });
+    assert.deepStrictEqual(Dashboard.resolveHash('#live', false), { tab: 'home', networkView: 'feed' });
+    assert.deepStrictEqual(Dashboard.resolveHash('#feed', false), { tab: 'home', networkView: 'feed' });
+    assert.deepStrictEqual(Dashboard.resolveHash('#network', false), { tab: 'home', networkView: 'feed' });
+    assert.deepStrictEqual(Dashboard.resolveHash('#network/feed', false), { tab: 'home', networkView: 'feed' });
     assert.deepStrictEqual(Dashboard.resolveHash('#peers', false), { tab: 'network', networkView: 'peers' });
     assert.deepStrictEqual(Dashboard.resolveHash('#chat', false), { tab: 'chat', networkView: null });
     assert.deepStrictEqual(Dashboard.resolveHash('#notifications', false), {
@@ -32,7 +34,7 @@ describe('Dashboard.resolveHash', () => {
     });
     assert.deepStrictEqual(Dashboard.resolveHash('#network/messages', false), {
       tab: 'network',
-      networkView: 'feed'
+      networkView: 'settings'
     });
   });
 

@@ -34,7 +34,10 @@ const KIND_LABELS = Object.freeze({
   inbox: 'Inbox',
   playtimes: 'When they fly',
   file: 'File',
-  location: 'Location'
+  location: 'Location',
+  intel: 'Intel',
+  event: 'Event',
+  reference: 'Reference'
 });
 
 const KIND_WEIGHT = Object.freeze({
@@ -50,6 +53,9 @@ const KIND_WEIGHT = Object.freeze({
   playtimes: 3,
   file: 4,
   location: 6,
+  intel: 7,
+  event: 6,
+  reference: 3,
   message: 2,
   player: 3,
   inbox: 3,
@@ -117,7 +123,8 @@ function makeHit (fields) {
   const title = String(fields.title || id);
   const subtitle = fields.subtitle != null ? String(fields.subtitle) : '';
   const pack = fields.pack || null;
-  const href = fields.href || hrefFor(kind, id);
+  // A reference record has a page (its hash), not a register record.
+  const href = fields.href || (kind === 'reference' ? null : hrefFor(kind, id));
   const hash = fields.hash || null;
   const channel = fields.channel || null;
   const peopleQuery = fields.peopleQuery || null;
@@ -126,7 +133,7 @@ function makeHit (fields) {
   const tab = fields.tab || null;
   return {
     kind,
-    label: KIND_LABELS[kind] || kind,
+    label: fields.label || KIND_LABELS[kind] || kind,
     id,
     title,
     subtitle,
@@ -490,6 +497,62 @@ function indexLocations (byKey, locations) {
   }
 }
 
+function indexIntel (byKey, records) {
+  for (const rec of records || []) {
+    if (!rec || !rec.id) continue;
+    const kindLabel = rec.kind === 'report' ? 'Contact report'
+      : (rec.kind === 'bookmark' ? 'Bookmark' : 'Intel note');
+    const where = rec.location && rec.location.name;
+    pushUnique(byKey, makeHit({
+      kind: 'intel',
+      id: rec.id,
+      title: rec.title || kindLabel,
+      subtitle: [kindLabel, where, rec.threat && rec.threat !== 'none' ? rec.threat : null]
+        .filter(Boolean).join(' · '),
+      hash: 'map?view=intel&id=' + encodeURIComponent(rec.id),
+      tab: 'map',
+      haystack: haystack([
+        rec.title, rec.body, rec.kind, rec.category, rec.threat, where,
+        rec.location && rec.location.slug, rec.location && rec.location.system,
+        ...(rec.tags || []),
+        ...(rec.subjects || []).map((s) => s.id + ' ' + (s.label || '')),
+        ...(rec.ships || []),
+        'intel'
+      ])
+    }));
+  }
+}
+
+function indexEvents (byKey, events) {
+  for (const e of events || []) {
+    pushUnique(byKey, makeHit({
+      kind: 'event',
+      id: e.id,
+      title: e.title,
+      subtitle: ['Event', e.startsAt.slice(0, 10), e.place && e.place.name].filter(Boolean).join(' · '),
+      hash: `calendar?id=${encodeURIComponent(e.id)}&on=${encodeURIComponent(e.occurrence)}`,
+      tab: 'calendar',
+      haystack: haystack([e.title, e.body, e.category, e.place && e.place.name, e.authorHandle, ...e.roles.map((r) => r.name), 'event', 'calendar'])
+    }));
+  }
+}
+
+/** Knowledge base matches (`functions/knowledge.js` search results). */
+function indexReference (byKey, rows) {
+  for (const row of rows || []) {
+    pushUnique(byKey, makeHit({
+      kind: 'reference',
+      label: row.singular,
+      id: row.collection + '/' + row.slug,
+      title: row.name,
+      subtitle: row.detail,
+      hash: `${row.collection}?id=${encodeURIComponent(row.slug)}`,
+      tab: row.collection,
+      haystack: row.haystack
+    }));
+  }
+}
+
 /**
  * Flatten local collections into searchable hits.
  * @param {object} [corpus]
@@ -514,6 +577,9 @@ function buildHits (corpus = {}) {
   indexPlaytimes(byKey, corpus.playtimes);
   indexFiles(byKey, corpus.documents);
   indexLocations(byKey, corpus.locations);
+  indexIntel(byKey, corpus.intel);
+  indexEvents(byKey, corpus.events);
+  indexReference(byKey, corpus.reference);
   return Array.from(byKey.values());
 }
 

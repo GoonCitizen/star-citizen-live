@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Peers — Fabric Network peer management (Network → Peers).
+ * Peers — Fabric Network peer management (Settings → Network → Peers).
  *
  * Peers are Fabric `host:port` addresses (AMP/Message over TCP/NOISE). The
  * default seeds are `hub.fabric.pub:7777`, `hub.goon.vc:7777`, and `relay.goon.vc:7777`. Local
@@ -15,6 +15,7 @@
  */
 
 const React = require('react');
+const { visibleInterval } = require('../functions/visibleInterval');
 const ActivityHeatmap = require('./ActivityHeatmap');
 const {
   peeringInfoForGoonCitizen,
@@ -106,16 +107,16 @@ class Peers extends React.Component {
       announceBusy: false,
       advertiseDraft: ''
     };
-    this._timer = null;
+    this._stopTimer = null;
   }
 
   componentDidMount () {
     this.load();
-    this._timer = setInterval(() => this.load(), 5000);
+    this._stopTimer = visibleInterval(() => this.load(), 5000);
   }
 
   componentWillUnmount () {
-    if (this._timer) clearInterval(this._timer);
+    if (this._stopTimer) this._stopTimer();
   }
 
   async load () {

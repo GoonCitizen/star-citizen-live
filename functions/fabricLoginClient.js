@@ -13,6 +13,10 @@
  * A WebView `fetch` adds an `Origin` header, which makes the relay treat the
  * request as a browser's; Android passes a native HTTP `fetchImpl` instead.
  *
+ * Both sign with the player's own identity key (`identity: 'main'`), not core's
+ * default key per site: groups, missions, and officers are kept by that key, and
+ * the relay already knows it as a Fabric peer. Callers allowlist the origin.
+ *
  * {@link signInToRelayPeer} signs in to the relay *by its key* instead
  * (Passport v3 peer session over HTTP, `POST /sessions/peer`): no pinned
  * origin and no token. The caller keeps the returned session in memory and
@@ -88,6 +92,7 @@ async function signInToRelay (identity, relayOrigin, opts = {}) {
     signed = signAssertion({
       challenge: issued.json.challenge,
       origin,
+      identity: 'main',
       signer: 'gooncitizen',
       network: account.network
     }, account.identity.key);
@@ -134,6 +139,7 @@ async function signInToRelayPeer (identity, relayOrigin, opts = {}) {
           challenge,
           peer: read.challenge.peer,
           sessionKey,
+          identity: 'main',
           signer: 'gooncitizen',
           network: account.network
         }, account.identity.key).message.toBuffer();

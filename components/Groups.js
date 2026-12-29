@@ -1317,7 +1317,9 @@ class Groups extends React.Component {
       return React.createElement('div', null,
         shareBox,
         React.createElement('div', { className: 'gp-hint' },
-          'No fleets in this group log yet. Create one above, share an existing roster, or open Fleets and pick this group.')
+          'No fleets in this group log yet. Create one above, share an existing roster, or ',
+          React.createElement('a', { href: '#fleet', style: { color: 'var(--accent)' } }, 'open all your fleets'),
+          ' to import one.')
       );
     }
     return React.createElement('div', null,

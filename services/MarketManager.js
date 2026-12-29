@@ -362,12 +362,16 @@ class MarketManager extends EventEmitter {
         forwardPolicy: chCfg.forwardPolicy || undefined,
         staleTipMs: chCfg.staleTipMs,
         publish: (body) => { if (this._publish) this._publish(body.type, body); this._schedulePersist(); },
-        // Seller-fulfils: a committed HTLC for a blob this node sells is
-        // fulfilled with K_i from the Peer's sealed-blob registry.
-        preimageFor: (paymentHashHex) => this._preimageFor(paymentHashHex)
+        // Where this node's balance is paid when a channel closes. Core refuses
+        // every inbound ChannelOpen without one: the opener must not choose it.
+        payoutAddress: chCfg.payoutAddress || undefined,
+        // Seller-fulfils: a committed HTLC that pays a document exchange this
+        // node sells is fulfilled with that exchange's secret.
+        preimageFor: (paymentHashHex, htlc) => this._preimageFor(paymentHashHex, htlc)
       });
       this.channels.on('htlcSettled', (ev) => { this.emit('channelHtlcSettled', ev); this._schedulePersist(); });
       this.channels.on('htlcCommitted', (ev) => this.emit('channelHtlcCommitted', ev));
+      this.channels.on('warning', (message) => this.emit('warning', message));
     } catch (e) {
       this.emit('error', e);
       return null;
@@ -379,21 +383,24 @@ class MarketManager extends EventEmitter {
   }
 
   /**
-   * Content key for a payment hash this node can fulfil: the Fabric Peer's
-   * published sealed blobs first, then an optional `settings.channels.preimageFor` hook.
+   * Preimage for a payment hash this node can fulfil: the Fabric Peer's open
+   * document exchanges first (released only when the committed HTLC covers the
+   * price), then an optional `settings.channels.preimageFor` hook.
    * @param {string} paymentHashHex
-   * @returns {string|null} 32-byte key hex
+   * @param {object} [htlc] The committed HTLC, `{ amountSats }`.
+   * @returns {string|null} 32-byte preimage hex
    * @private
    */
-  _preimageFor (paymentHashHex) {
+  _preimageFor (paymentHashHex, htlc) {
     const peer = this._peerProvider ? this._peerProvider() : null;
-    if (peer && typeof peer.sealedBlobPreimageForPaymentHash === 'function') {
-      const hit = peer.sealedBlobPreimageForPaymentHash(paymentHashHex);
-      if (hit && hit.keyHex) return hit.keyHex;
+    if (peer && typeof peer.documentExchangePreimage === 'function') {
+      const paid = htlc && htlc.amountSats != null ? { amountSats: Number(htlc.amountSats) } : {};
+      const secret = peer.documentExchangePreimage(paymentHashHex, paid);
+      if (secret) return secret;
     }
     const hook = this.settings.channels && this.settings.channels.preimageFor;
     if (typeof hook === 'function') {
-      try { return hook(paymentHashHex) || null; } catch (_) { return null; }
+      try { return hook(paymentHashHex, htlc) || null; } catch (_) { return null; }
     }
     return null;
   }

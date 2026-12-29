@@ -65,6 +65,7 @@ function sanitizeNote (row) {
  * @param {object} store
  * @param {object} [opts]
  * @param {*} [opts.subject]
+ * @param {string[]} [opts.subjects] every key of one person
  * @param {string} [opts.viewer]
  * @param {boolean} [opts.enforcePrivacy]
  * @param {string} [opts.author]
@@ -78,6 +79,7 @@ function listNotes (store, opts = {}) {
   const subject = opts.subject ? canonicalActor(opts.subject) : null;
   let rows = (store.all(COLLECTION) || []).map(sanitizeNote).filter(Boolean);
   if (subject) rows = rows.filter((n) => n.subject === subject);
+  if (opts.subjects) rows = rows.filter((n) => opts.subjects.includes(n.subject));
   if (opts.author) {
     const author = canonicalActor(opts.author) || String(opts.author);
     rows = rows.filter((n) => n.author === author ||
@@ -115,6 +117,20 @@ function noteVisibleTo (note, viewer, groupIds) {
     if (peer === who) return true;
   }
   return false;
+}
+
+/**
+ * Whether the actor wrote this note (or it was written with no identity unlocked).
+ * Authors are stored canonical (x-only) while callers hold a compressed key.
+ * @param {object} note
+ * @param {string|null} actor
+ * @returns {boolean}
+ */
+function isAuthor (note, actor) {
+  if (!note) return false;
+  if (note.author === 'local' || note.author === actor) return true;
+  const author = canonicalActor(note.author);
+  return !!author && author === canonicalActor(actor);
 }
 
 /**
@@ -330,6 +346,7 @@ module.exports = {
   BODY_MAX,
   sanitizeNote,
   noteVisibleTo,
+  isAuthor,
   listNotes,
   getNote,
   createNote,

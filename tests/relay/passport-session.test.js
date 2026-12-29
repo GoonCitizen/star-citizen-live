@@ -47,7 +47,11 @@ function cookieValue (cookies, name) {
   return null;
 }
 
-/** The browser flow Passport drives: challenge → assertion → session cookie. */
+/**
+ * The browser flow Passport drives: challenge → assertion → session cookie.
+ * Signs with core's default, a key derived for this origin, as Passport does on
+ * sites outside its Hub allowlist.
+ */
 async function browserSignIn (port, identity, origin) {
   const issued = await request(port, 'POST', '/sessions/challenges', { body: {}, headers: { Origin: origin } });
   assert.equal(issued.status, 200, JSON.stringify(issued.body));
@@ -56,7 +60,7 @@ async function browserSignIn (port, identity, origin) {
   const read = readChallenge(issued.body.challenge);
   assert.equal(read.ok, true, read.error);
   const account = accountFromIdentity(identity, { network: read.challenge.network });
-  const { uri } = signAssertion({ challenge: issued.body.challenge, origin, signer: 'passport', network: read.challenge.network }, account.identity.key);
+  const { uri, identity: signedAs } = signAssertion({ challenge: issued.body.challenge, origin, signer: 'passport', network: read.challenge.network }, account.identity.key);
   const session = await request(port, 'POST', '/sessions', {
     body: { assertion: uri },
     headers: { Origin: origin, Cookie: `fabric.passport=${binding}` }
@@ -65,7 +69,7 @@ async function browserSignIn (port, identity, origin) {
   assert.equal(session.body.token, undefined, 'browsers get a cookie, not a token');
   const token = cookieValue(session.cookies, 'fabric.session');
   assert.ok(token, 'session cookie set');
-  return { token, session: session.body.session };
+  return { token, session: session.body.session, signedAs };
 }
 
 describe('LiveRelay Passport sign-in', () => {
@@ -120,12 +124,13 @@ describe('LiveRelay Passport sign-in', () => {
 
   it('signs a browser in with a cookie that writes only from its own origin', async () => {
     const origin = 'https://relay.example';
-    const { token, session } = await browserSignIn(port, player, origin);
-    assert.equal(session.identity.pubkey, player.pubkey);
+    const { token, session, signedAs } = await browserSignIn(port, player, origin);
+    assert.equal(session.identity.pubkey, signedAs.pubkey);
+    assert.notEqual(session.identity.pubkey, player.pubkey, 'the site sees its own key, not the main one');
 
     const current = await request(port, 'GET', '/sessions/current', { headers: { Cookie: `fabric.session=${token}` } });
     assert.equal(current.status, 200);
-    assert.equal(current.body.session.identity.pubkey, player.pubkey);
+    assert.equal(current.body.session.identity.pubkey, signedAs.pubkey);
 
     const note = { subject: 'discord:u1', handle: 'alice', body: 'mine' };
     const own = await request(port, 'POST', `${BASE}/notes`, {

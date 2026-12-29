@@ -53,6 +53,7 @@ const LocationPicker = require('../components/LocationPicker');
 const StarMap = require('../components/StarMap');
 const GroupComposition = require('../components/GroupComposition');
 const Fleet = require('../components/Fleet');
+const Knowledge = require('../components/Knowledge');
 const Settings = require('../components/Settings');
 const NodeSetup = require('../components/NodeSetup');
 const Wallet = require('../components/Wallet');
@@ -61,6 +62,7 @@ const DataSyncStatus = require('../components/DataSyncStatus');
 const PubkeyEmoji = require('../components/PubkeyEmoji');
 const GroupOfferModal = require('../components/GroupOfferModal');
 const ActiveVoicePanel = require('../components/ActiveVoicePanel');
+const PopOutCard = require('../components/PopOutCard');
 
 async function main () {
   const result = await esbuild.build({
@@ -167,12 +169,14 @@ ${LocationPicker.CSS || ''}
 ${StarMap.CSS || ''}
 ${GroupComposition.CSS || ''}
 ${Fleet.CSS}
+${Knowledge.CSS}
 ${Settings.CSS}
 ${Wallet.CSS}
 ${WalletConstruct.CSS || ''}
 ${DataSyncStatus.CSS || ''}
 ${ActiveVoicePanel.CSS || ''}
 ${Dashboard.CHROME_CSS || ''}
+${PopOutCard.CSS}
 </style>
 </head>
 <body>

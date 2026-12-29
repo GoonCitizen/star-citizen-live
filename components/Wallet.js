@@ -1,18 +1,15 @@
 'use strict';
 
 /**
- * Wallet — Bitcoin components brought forward from the Hub, group-aware.
- * Shows the payout backend (ledger vs bitcoind, network), each group's
- * alliance treasury — the group's named-federation vault (core
- * `types/federation`: same address on every member's relay; Hub does not
- * hold these coins), and mission escrows with status.
+ * Wallet — the personal wallet of the unlocked identity, opened from the
+ * balance in the identity flyout (`#wallet`). Group vaults are in Groups →
+ * Treasuries (`components/Treasuries.js`); mission escrows are in Missions →
+ * Escrows. The shared `wa-` styles live here.
  */
 
 const React = require('react');
 const BitcoinWalletPanel = require('./BitcoinWalletPanel');
 const GroupBitcoinPanel = require('./GroupBitcoinPanel');
-
-const BASE = '/services/star-citizen';
 
 const CSS = `
   .wa-wrap{width:100%;max-width:none;margin:0;padding:12px 14px;display:grid;gap:14px;box-sizing:border-box}
@@ -25,6 +22,8 @@ const CSS = `
   .wa-row{display:flex;gap:10px;align-items:center;padding:10px 16px;border-bottom:1px solid #20262f;flex-wrap:wrap}
   .wa-row:last-child{border-bottom:none}
   .wa-name{font-weight:600;font-size:13px;min-width:140px}
+  a.wa-name{color:var(--text);text-decoration:none}
+  a.wa-name:hover{color:var(--accent)}
   .wa-addr{font-family:'Cascadia Code',Consolas,monospace;font-size:11px;word-break:break-all;flex:1;min-width:200px;color:var(--text)}
   .wa-tag{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:5px}
   .wa-tag.btc{background:rgba(247,147,26,.16);color:#f7931a}
@@ -37,132 +36,21 @@ const CSS = `
   .wa-group-btc{width:100%;margin-top:8px;padding-top:8px;border-top:1px dashed #20262f}
 ` + (BitcoinWalletPanel.CSS || '') + '\n' + (GroupBitcoinPanel.CSS || '');
 
-const SATS = (n) => Number(n || 0).toLocaleString() + ' sats';
-
-class Wallet extends React.Component {
-  constructor (props) {
-    super(props);
-    this.state = {
-      wallet: null,
-      groups: [],
-      groupWallets: {}, // groupId → wallet | { error }
-      loading: true,
-      notice: null
-    };
-  }
-
-  componentDidMount () {
-    this.load();
-  }
-
-  async load () {
-    try {
-      const [w, g] = await Promise.all([
-        fetch(`${BASE}/wallet`).then((r) => r.json()),
-        fetch(`${BASE}/groups`).then((r) => r.json()).catch(() => ({ data: [] }))
-      ]);
-      const groups = (g.data || []).filter((x) => Array.isArray(x.members));
-      this.setState({ wallet: w.data, groups, loading: false });
-      for (const group of groups) {
-        try {
-          const res = await fetch(`${BASE}/groups/${encodeURIComponent(group.id)}/wallet`);
-          const json = await res.json();
-          this.setState((s) => ({ groupWallets: Object.assign({}, s.groupWallets, { [group.id]: res.ok ? json.data : { error: json.error } }) }));
-        } catch (e) {
-          this.setState((s) => ({ groupWallets: Object.assign({}, s.groupWallets, { [group.id]: { error: e.message } }) }));
-        }
-      }
-    } catch (_) {
-      this.setState({ loading: false });
-    }
-  }
-
-  copy (text) {
-    try { navigator.clipboard.writeText(text); this.setState({ notice: 'Copied.' }); } catch (_) { /* no clipboard */ }
-  }
-
-  render () {
-    const w = this.state.wallet;
-    const bitcoinEnable = this.props.bitcoinEnable !== false &&
-      !(w && w.bitcoin && w.bitcoin.enable === false);
-    return React.createElement('div', { className: 'wa-wrap' },
-      React.createElement(BitcoinWalletPanel, {
-        bitcoinEnable,
-        identityPubkey: this.props.identityPubkey || this.props.pubkey || null,
-        identityLocked: !!this.props.identityLocked,
-        network: (w && w.bitcoin && w.bitcoin.network) || (w && w.network) || 'regtest'
-      }),
-
-      React.createElement('div', { className: 'wa-panel' },
-        React.createElement('h2', null, '₿ Escrow backend ',
-          React.createElement('span', { className: 'sub' }, '— mission escrow on this node (not Hub custody)'),
-          React.createElement('button', { className: 'wa-btn', onClick: () => this.load() }, 'Refresh')
-        ),
-        React.createElement('div', { className: 'wa-body' },
-          w
-            ? React.createElement('div', { className: 'wa-kv' },
-              React.createElement('span', null, 'mode ', React.createElement('b', null, w.mode)),
-              React.createElement('span', null, 'network ', React.createElement('b', null, w.network || '—')),
-              React.createElement('span', null, 'fee ', React.createElement('b', null, w.feeSats != null ? w.feeSats + ' sats' : '—')),
-              React.createElement('span', null, 'escrows ', React.createElement('b', null, (w.escrows || []).length))
-            )
-            : (this.state.loading ? 'loading…' : 'wallet unavailable'),
-          w && w.mode === 'ledger'
-            ? React.createElement('div', { style: { color: 'var(--muted)', fontSize: 12, marginTop: 8, lineHeight: 1.6 } },
-              'Ledger mode: mission rewards are recorded and auditable but not held on-chain. Connect a regtest or signet Bitcoin Core node to this Fabric node to escrow rewards and pay them out here.')
-            : null
-        )
-      ),
-
-      React.createElement('div', { className: 'wa-panel' },
-        React.createElement('h2', null, '👥 Alliance treasury ',
-          React.createElement('span', { className: 'sub' }, '— each group\'s k-of-n federation vault; Hub does not hold these coins. Every signer\'s desktop derives the same vault.')
-        ),
-        this.state.groups.length
-          ? this.state.groups.map((g) => {
-            const gw = this.state.groupWallets[g.id];
-            const nSigners = (g.validators || g.members || []).length;
-            return React.createElement('div', { className: 'wa-row', key: g.id },
-              React.createElement('span', { className: 'wa-name' }, g.name),
-              React.createElement('span', { className: 'wa-tag btc' }, `${g.threshold}-of-${nSigners}`),
-              gw && gw.mode ? React.createElement('span', { className: 'wa-tag ok' }, gw.mode) : null,
-              bitcoinEnable && gw && gw.balanceSats != null
-                ? React.createElement('span', { className: 'wa-tag btc' }, SATS(gw.balanceSats))
-                : null,
-              React.createElement('div', { className: 'wa-group-btc' },
-                gw
-                  ? React.createElement(GroupBitcoinPanel, {
-                    wallet: gw,
-                    bitcoinEnable,
-                    onCopy: (addr) => this.copy(addr),
-                    onRefresh: () => this.load()
-                  })
-                  : React.createElement('span', { className: 'wa-addr', style: { color: 'var(--muted)' } }, 'deriving…')
-              )
-            );
-          })
-          : React.createElement('div', { className: 'wa-note' }, 'No groups yet — create or join a Federation group. Its federation vault is the org treasury, not a Hub wallet.')
-      ),
-
-      React.createElement('div', { className: 'wa-panel' },
-        React.createElement('h2', null, '⭐ Mission escrows ',
-          React.createElement('span', { className: 'sub' }, '— rewards locked to the mission authorities; approval signatures release them')
-        ),
-        w && (w.escrows || []).length
-          ? w.escrows.map((e) => React.createElement('div', { className: 'wa-row', key: e.missionId },
-            React.createElement('span', { className: 'wa-name' }, e.title),
-            React.createElement('span', { className: 'wa-tag ' + (e.escrow.status === 'paid' ? 'ok' : e.escrow.status === 'payable' ? 'warn' : 'mut') }, e.escrow.status),
-            React.createElement('span', { className: 'wa-tag btc' }, SATS(e.escrow.amountSats)),
-            e.escrow.address
-              ? React.createElement('span', { className: 'wa-addr' }, e.escrow.address)
-              : React.createElement('span', { className: 'wa-addr', style: { color: 'var(--muted)' } }, 'ledger obligation'),
-            e.escrow.address ? React.createElement('button', { className: 'wa-btn', onClick: () => this.copy(e.escrow.address) }, 'Copy') : null
-          ))
-          : React.createElement('div', { className: 'wa-note' }, 'No escrows yet — attach a Bitcoin reward when creating a mission on the Missions tab.')
-      ),
-      this.state.notice ? React.createElement('div', { style: { color: 'var(--good)', fontSize: 12 } }, this.state.notice) : null
-    );
-  }
+function Wallet (props) {
+  return React.createElement('div', { className: 'wa-wrap' },
+    React.createElement(BitcoinWalletPanel, {
+      bitcoinEnable: props.bitcoinEnable !== false,
+      identityPubkey: props.identityPubkey || null,
+      identityLocked: !!props.identityLocked,
+      network: props.network || 'regtest'
+    }),
+    React.createElement('div', { className: 'wa-panel' },
+      React.createElement('div', { className: 'wa-row' },
+        React.createElement('a', { className: 'wa-name', href: '#treasuries' }, 'Group treasuries ›'),
+        React.createElement('span', { className: 'wa-kv' }, 'Vaults your groups hold together, and withdrawals to sign')),
+      React.createElement('div', { className: 'wa-row' },
+        React.createElement('a', { className: 'wa-name', href: '#missions?view=escrows' }, 'Mission escrows ›'),
+        React.createElement('span', { className: 'wa-kv' }, 'Rewards locked until a mission is approved'))));
 }
 
 Wallet.CSS = CSS;

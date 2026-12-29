@@ -1,6 +1,6 @@
 $ npm i --allow-git=all
-npm warn deprecated esbuild-plugin-polyfill-node@0.3.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
 npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
+npm warn deprecated esbuild-plugin-polyfill-node@0.3.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
 npm warn gitignore-fallback No .npmignore file found, using .gitignore for file exclusion. Consider creating a .npmignore file to explicitly control published files.
 
 added 986 packages, and audited 987 packages in 1m
@@ -8,7 +8,7 @@ added 986 packages, and audited 987 packages in 1m
 171 packages are looking for funding
   run `npm fund` for details
 
-10 vulnerabilities (1 moderate, 9 high)
+5 moderate severity vulnerabilities
 
 To address all issues (including breaking changes), run:
   npm audit fix --force

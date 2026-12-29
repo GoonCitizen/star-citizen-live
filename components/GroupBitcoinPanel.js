@@ -4,7 +4,7 @@
  * Group Bitcoin panel — the group's named-federation vault (core
  * `@fabric/core/types/federation`): receive address, optional balance + UTXOs,
  * earlier vaults, and k-of-n withdrawals (request, sign, status).
- * Reused on Groups detail, GroupPage, and Wallet.
+ * Reused on Groups detail, GroupPage, and Treasuries.
  * Balance/history only when settings.bitcoin.enable (wallet.bitcoinEnable).
  */
 

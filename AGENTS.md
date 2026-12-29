@@ -224,6 +224,105 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   running app when there is one, else straight into the Store; `--yes`,
   `--json`, `--dry-run`, `--force`, `--check`, `--desktop`. Settings → General
   → Run setup again. Local nodes only. See `docs/NODE-SETUP.md`.
+- **Intel (location bookmarks, contact reports, intel notes):** no tab of its
+  own; the **Map** tab's Intel view (`#map?view=intel&id=`, old `#intel` links
+  still open it) manages everything, and current threats are listed beside the
+  map and ringed on it. `components/Intel.js` with a `scope` is the short list
+  on location pages, contacts with a known Star Citizen handle, and group pages
+  (where adding one also shares it with that group). Register Store collection
+  `intel` (`functions/intel.js`). `bookmark` = a catalog place (`locationCatalog`)
+  and/or coordinates pasted from the game's `/showlocation`
+  (`Coordinates: x:… y:… z:…`; an optional `Zone:` names the parent place),
+  with category and tags; Copy writes the same format back. `report` = a
+  contact report (who: `@Handle` / `[ORGSID]` subjects, ships, count, threat
+  `none…critical`, seen at); it stays on the **threat board** for 2 h unless
+  `ttlMinutes` / `expiresAt` says otherwise, then drops off (pinned reports
+  are kept; `pruneExpired` drops others a week past expiry). `note` = free
+  intel on a place, handle, org, or ship. Records are private to this node
+  until the author shares one with a Federation group: `IntelShare` on that
+  Group's contract (`GroupShare` kind, not frozen into genesis
+  `messageTypes`, like `NoteShare`). Members ingest it only from the signer
+  who authored it and only while they are in the group tree; the higher
+  revision wins, an edit of a shared record re-publishes, and deleting it
+  publishes a `retracted` share. Received records can be pinned, archived,
+  or removed locally (pin / archive never bump the revision), not edited.
+  Location pages show the place's bookmarks, current reports, notes, and top
+  threat (`GET …/locations/:slug` `intel`); app search indexes intel
+  (`#map?view=intel&id=`); received shares land in Notifications (`IntelShare`).
+  Export / Import move an `IntelBundle` (imports become fresh private
+  records of the importer). Hosted / shared-LAN viewers see only their own
+  records and those shared with their groups. Routes:
+  `GET|POST …/intel`, `GET …/intel/board|meta|export`,
+  `POST …/intel/coordinates|import`, `GET|PUT|PATCH|DELETE …/intel/:id`,
+  `POST …/intel/:id/share`, `GET …/intel/:id/nearby`.
+- **Network and live feed:** neither has a menu item. The feed is the Home view `feed`
+  (`Dashboard#renderLiveFeed`; it also sits under the cockpit notice when the game is
+  not sending). Settings → Network holds Connection, Peers (`components/Peers.js`), and
+  Messages (Advanced). `resolveHash` still returns `network` for `#network/peers` and
+  the like: it opens Settings over the current page and is never `state.tab`. On
+  Android, ⚙ → **Network and peers** opens it. Offline Mode keeps the feed, local only.
+- **Knowledge base** (`data/knowledge/*.json`, `functions/knowledge.js`,
+  `components/Knowledge.js`): one self-describing file per reference collection, with its
+  stats, units, table columns, and records. The API (`GET …/knowledge`,
+  `/knowledge/:collection`, `/knowledge/:collection/:slug`), the main search, and the page
+  read whatever is there. To add one (mining tools, say): write its file in
+  `scripts/refresh-knowledge.js` and add its key to `KNOWLEDGE_TABS` in `Dashboard.js`.
+  Refresh after a game patch: `npm run refresh:knowledge && npm run refresh:ships`. The
+  page must keep crediting and linking the Star Citizen Wiki API; no artwork or lore text.
+- **Wallet has no menu item.** `#wallet` is the personal wallet only, opened from the
+  balance in the identity flyout (`Dashboard#renderWalletBalance`; helpers in
+  `functions/personalWallet.js`, asked for when the flyout opens, at most every 30
+  seconds). Every group's vault is Groups → **Treasuries** (`components/Treasuries.js`,
+  `#treasuries`); every escrow is Missions → **Escrows** (`#missions?view=escrows`).
+- **Fleets:** a view of the **Groups** page (switch at its top; `components/Fleet.js`,
+  `#fleet?id=`, old `#fleets?id=`), not a menu item. Dashboard keeps `fleet` as its own
+  tab key, so links, search hits, and the Home card open it directly. Offline Mode hides
+  Groups; there Fleets takes its place in the menu, because fleets are local play.
+- **Calendar (events, answers, reminders):** dashboard **Calendar** tab
+  (`components/Calendar.js`, `#calendar?id=&on=`). `services/CalendarManager.js`
+  over register collections `calendarevents` / `calendarresponses`
+  (`functions/calendarEvents.js`; dates and repeats in `calendarTime.js`, which
+  keeps wall-clock time in the event's zone). An event is personal (never sent)
+  or belongs to one Federation group; the group cannot change later. Answers are
+  per person and occurrence; a full role puts the rest on standby in the order
+  they took it, worked out the same way on every node. `GroupShare` kinds
+  `CalendarEventShare`, `CalendarResponseShare`, `CalendarSyncRequest`: a share
+  counts only when its signer is the author / responder **and** a member of the
+  group whose contract carried it; the higher revision wins. Nothing is queued:
+  on connect a node re-sends its own current records and asks its groups for
+  theirs, so catching up needs the author (or responder) online at the same
+  time. Reminders (`EventReminder` inbox rows, desktop toast) come 15 minutes
+  before and at the start, for personal events and those answered *going*; the
+  app must be running. Discord scheduled events are read every 30 minutes while
+  the bot is ready, shown read-only, never written.
+  Routes: `GET|POST …/calendar`, `GET|PUT|DELETE …/calendar/:id`,
+  `POST …/calendar/:id/response`.
+- **Contacts (people, standings):** dashboard **Contacts** tab
+  (`components/Contacts.js`, `#contacts?id=`). `functions/contacts.js` derives
+  one row per person on every read from the viewer's Federation groups, known
+  Fabric identities (peer list, presence, profiles, aliases), and people added
+  by hand; linked signers and linked Discord users are one row
+  (`LiveRelay#_personKeys`). Only the operator's decision is stored (register
+  collection `contacts`: standing, name, added), one record per owner.
+  **Standing** is EVE-style, −10…+10 with one decimal
+  (`functions/contactStanding.js`; excellent / good / neutral / bad /
+  terrible); `null` is "not set", which is not neutral. Standings are private:
+  never published, never in `DeviceDataShare`. `components/ContactStanding.js`
+  also sits on profiles and Chat hover cards. The desktop overlay map uses the
+  operator's standing before any score on a peer's own presence (bad → wary,
+  terrible → hostile). Notes are the identity notes below, shared from Contacts
+  to a group or a person; a share is attributed to its signer, and only a
+  note's author may revise it. Not the same as an Intel "contact report".
+  Routes: `GET|POST …/contacts`, `GET|PUT|DELETE …/contacts/:id`.
+- **Pop-out cards:** each cockpit card and the contact card open in a window of
+  their own (`#card?name=ship`, `#card?name=contact&id=…`; names in
+  `functions/popOutCards.js`, page `components/PopOutCard.js`). On desktop
+  `services/PopOutCards.js` runs frameless windows dragged by their bar;
+  **Pin** keeps one on top, holds it in place, and reopens it at the next start.
+  Places are the register record `settings/popOutCards`, deliberately outside
+  the settings allowlist (it names contacts). A display that is unplugged gets
+  its cards back when it returns. Card windows use `preload-card.js` (pin and
+  close only), never `preload.js`. A browser gets a plain popup, without Pin.
 - **Game telemetry (SC Alpha 5.0+, proposed D-023):** `services/TelemetryManager.js`
   reads the game client's local gRPC service `sc.game.telemetry.v1`
   (`127.0.0.1:2942`, `authorization: Bearer <passphrase>`) through Node `http2`
@@ -243,8 +342,9 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   The live summary, passphrase, and journal files stay local; not sent to
   Discord / `GameStateSnapshot` / group shares / linked signers, not folded
   into Game.log history; never calls `TriggerGameAction` (licence §4). Routes
-  `GET|POST|DELETE /services/star-citizen/telemetry[/journal|consent|dismiss|passphrase|settings|reconnect]`
-  (desktop only). Schema tables adapt CIG's `.proto` under the Star Citizen
+  `GET|POST|DELETE /services/star-citizen/telemetry[/live|journal|consent|dismiss|passphrase|settings|reconnect]`
+  (desktop only). Home shows the live summary (`components/Cockpit.js`,
+  `functions/cockpitView.js`): display only, never shared. Schema tables adapt CIG's `.proto` under the Star Citizen
   Developer Terms (`docs/licenses/`), not MIT. See `docs/STAR-CITIZEN-TELEMETRY.md`.
 - `npm run discord:events` — `scripts/discord-events.js` + `functions/discordScheduledEvents.js`.
   Uses `DISCORD_BOT_TOKEN` or Electron `stores/gooncitizen/discord.secrets.json`
@@ -286,7 +386,12 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
 - Store root: **`stores/gooncitizen/`** — same shape as Hub `stores/hub`. Missions,
   groups, and operator settings live in the **`register/` Fabric Store** (LevelDB).
   GoonCitizen `types/Store.js` **composes** `@fabric/core` Store and persists
-  collections at `/collections/<name>` (`store.fabric`). Cumulative gameplay
+  collections at `/collections/<name>` (`store.fabric`). A put is written with
+  others made close together (`flush()` / `stop()` write now), straight to Level:
+  core `Store.set` keeps every past value in memory. Over 1.5 MiB a collection
+  adds `/collectionparts/<name>/<n>`. **A new collection must be listed in
+  `COLLECTIONS`**, or it is empty after a restart. Display-only dashboard polls
+  use `functions/visibleInterval.js`. Cumulative gameplay
   history is **`history.json`** + **`log-cursors.json`** beside
   it (D-014). Type code: `types/Store.js`, `functions/cumulativeHistory.js`,
   `functions/logCorpus.js` (discover all own logs; `GET …/corpus`). Auto-detect
@@ -298,8 +403,11 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   and CrimeStat. Analyze builds a Fabric Merkle **Activity Tree**
   (`GET …/activity-tree`) and can publish `GroupActivityTree` into a Group
   Contract Statechain (`POST …/activity-tree/publish`).
-- Dashboard home lists features along the top: Live (Feed), Missions,
-  Wallet, Files (advanced / opt-in), Library, Chat, Groups, Peers. **Feed** is a chat-style stream
+- **Home fits the window** (`body.home-fill`): the cockpit fills `.home-stage`;
+  activity views and the feature list open over it as `.home-sheet`, filters as
+  `.home-popover`. Add Home features as a view or control there, never as another
+  stacked panel; `tests/browser/home-cockpit.test.js` fails on a page scrollbar.
+- Dashboard home lists features along the top. **Feed** is a chat-style stream
   (`GET …/monitor` → `feed` / `GET …/feed`) merging parsed Game.log events,
   peer `SCEventBatch` collections, global/group/Discord chat, mission broadcasts,
   identity notes, local-tag membership, and other register inbox events
@@ -337,7 +445,7 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   Peers → **Inspect** shows `GET /peers/:id` (alias/profile/pubkey). On Android
   the identity chip and header ⚙ open **Keys / Linked signers / Security / Privacy** pages
   (`components/Account.js`) instead of the Identity and Settings overlay modals.
-  Hub Bitcoin (Wallet tab / associated funds) is desktop-only. **Profiles** (`GET …/profiles/:id`) accept a
+  Hub Bitcoin (personal wallet / associated funds) is desktop-only. **Profiles** (`GET …/profiles/:id`) accept a
   Fabric pubkey, `discord:<snowflake>`, or future `platform:id`
   (`functions/identityActor.js`); linked Discord ↔ Fabric identities and
   linked signers (mutual `identity` grants) roll up on one actor page. **When you fly** is on the
@@ -566,7 +674,9 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   sign in to a relay themselves as native clients
   (`functions/fabricLoginClient.js`, IPC `identity.signInToRelay`:
   `X-Fabric-Native: 1`, binding secret in `X-Fabric-Binding`, Bearer token kept
-  in memory; signer `gooncitizen`). No `fabric://login`, no
+  in memory; signer `gooncitizen`; `identity: 'main'`, the player's own key,
+  as Passport defaults to on allowlisted Hubs; elsewhere it answers with a key
+  per site). No `fabric://login`, no
   `/sessions/:id/signatures`, no `delegationToken`.
   **Client capability chrome:** `functions/goonCitizenClientEnvironment.js`
   probes `GET /services/peering` (or ships) — **not** `/settings` (unmounted on
@@ -704,6 +814,10 @@ are gitignored. See §7.
 | `services/FabricNetwork.js` | Fabric Peer ingest/publish (chat, aliases, shares, presence). |
 | `components/` | Dashboard React UI (Chat, Groups, Missions, Peers, CollectionRecord, …). Android Keys / Linked signers / Security / Privacy: `components/Account.js`, `components/LinkedSigners.js`. |
 | `functions/identityActor.js` | Fabric / Discord / platform actor ids + identity rollup. |
+| `functions/popOutCards.js` | Which cards pop out, and window placement across displays. |
+| `services/CalendarManager.js` | Calendar: personal / group events, answers, sync, reminders, Discord events (`functions/calendarEvents.js`, `calendarTime.js`). |
+| `functions/contacts.js` | Contacts: group members + peers + added people, private standings (`contactStanding.js`). |
+| `functions/intel.js` | Intel records: location bookmarks (`/showlocation` coordinates), contact reports + threat board, intel notes, `IntelShare`. |
 | `functions/collectionRecords.js` | `/collections/:kind/:id` loader + first-class path aliases. |
 | `functions/transactionConstruct.js` | Wallet send draft / `/wallet/construct` preview (Hub one-output sends). |
 | `contracts/` | GoonCitizen group / application message contracts. |

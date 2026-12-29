@@ -150,7 +150,7 @@ describe('Fabric expectations: Passport v2 assertion contract', () => {
     const origin = 'https://relay.goon.vc';
     const challenge = passport.createChallenge({ origin, network: 'regtest', purpose: 'Sign in to GoonCitizen' });
     const account = accountFromIdentity(player, { network: 'regtest' });
-    const { uri } = passport.signAssertion({ challenge: challenge.uri, origin, signer: 'gooncitizen', network: 'regtest' }, account.identity.key);
+    const { uri } = passport.signAssertion({ challenge: challenge.uri, origin, identity: 'main', signer: 'gooncitizen', network: 'regtest' }, account.identity.key);
     const expected = {
       origin,
       nonce: challenge.nonce,

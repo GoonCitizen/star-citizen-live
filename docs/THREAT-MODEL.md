@@ -34,6 +34,12 @@ Intel desk / Groups as orgs: [`INTELLIGENCE.md`](INTELLIGENCE.md).
   Node LiveRelay advertises RFC1918 `:7777` dial hints on Hub `RegisterWebRTCPeer`
   (pubkey + candidates only — not seeds or pairing secrets) so siblings can
   TCP-dial; Hub WebRTC *signaling* stays Passport/browser.
+- **Group voice** connects players directly, so everyone in a room learns the
+  others' IP addresses. Call setup is sealed to each recipient: relaying nodes see
+  who is in a room, not addresses.
+- **Chat catch-up** replies are sealed to the member who asked. The messages were
+  sent openly the first time unless `groupChatSeal` was on, and direct messages
+  still are.
 - **Gameplay log share** is **off by default** (D-017); Discord webhook is
   **env-only** (never Store).
 

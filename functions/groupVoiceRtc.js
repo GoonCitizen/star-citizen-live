@@ -2,7 +2,7 @@
 
 /**
  * Renderer RTCPeerConnection mesh for group voice.
- * ICE/SDP go through Hub SendWebRTCSignal; Opus stays on the peer connection.
+ * ICE/SDP go to the node, which seals them to the other player; Opus stays on the peer connection.
  */
 
 const groupVoice = require('./groupVoice');
@@ -10,6 +10,16 @@ const groupVoice = require('./groupVoice');
 const ICE_SERVERS = Object.freeze([
   { urls: 'stun:stun.l.google.com:19302' }
 ]);
+/** How long a call may be down before it is set up again; doubles per try. */
+const RESTART_MS = 12000;
+const RESTART_MAX_MS = 48000;
+/** The answering side asks again this often while it has no call. */
+const HELLO_MS = 4000;
+/** Addresses found within this time travel inside the offer or answer; later ones go in batches. */
+const GATHER_MS = 700;
+/** Signals held for someone whose Join has not arrived yet. */
+const HELD_SIGNALS = 64;
+const HELD_PEERS = 16;
 const VAD_HANGOVER_MS = 220;
 const VAD_TICK_MS = 50;
 
@@ -23,10 +33,24 @@ function rmsFromTimeDomain (buf) {
   return Math.sqrt(sum / buf.length);
 }
 
+function randomId () {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+/**
+ * One call per room member. The earlier joiner offers, the other answers.
+ *
+ * Every signal names the sender's `session` (this object) and the `call` it is
+ * about, so a page reload or a second attempt is never mixed up with the call
+ * before it. A call that fails or never connects is set up again: the offering
+ * side offers anew, the answering side says `hello` until it is offered one.
+ * Only members in the room get a connection; signals from others are held
+ * until the room lists them, never answered.
+ */
 class VoiceMesh {
   /**
    * @param {object} opts
-   * @param {string} opts.localPeerId Hub WebRTC peer id
+   * @param {string} opts.localPeerId this stay's peer id
    * @param {object} opts.localMember { webrtcPeerId, joinedAt }
    * @param {Function} opts.sendSignal async (toPeerId, signal) => void
    * @param {Function} [opts.getUserMedia]
@@ -46,7 +70,11 @@ class VoiceMesh {
       (typeof globalThis !== 'undefined' && (globalThis.AudioContext || globalThis.webkitAudioContext));
     this.onSpeaking = typeof opts.onSpeaking === 'function' ? opts.onSpeaking : null;
     this.iceServers = opts.iceServers || ICE_SERVERS;
+    this.session = randomId();
+    this.onState = typeof opts.onState === 'function' ? opts.onState : null;
     this.pcs = new Map();
+    this._held = new Map();
+    this._work = Promise.resolve();
     this.localStream = null;
     this.talking = false;
     this.muted = false;
@@ -72,7 +100,12 @@ class VoiceMesh {
     const audio = this.inputDeviceId
       ? { deviceId: { exact: this.inputDeviceId }, echoCancellation: true, noiseSuppression: true }
       : { echoCancellation: true, noiseSuppression: true };
-    this.localStream = await this.getUserMedia({ audio, video: false });
+    const stream = await this.getUserMedia({ audio, video: false });
+    if (this._stopped) {
+      for (const t of stream.getTracks()) t.stop();
+      throw new Error('left the room');
+    }
+    this.localStream = stream;
     this._applySendMute();
     this._setupVad();
     return this.localStream;
@@ -180,17 +213,30 @@ class VoiceMesh {
     }
   }
 
-  async syncMembers (members) {
-    if (this._stopped) return;
+  /** Room changes and signals are handled one at a time, in order. */
+  _run (work) {
+    const done = this._work.then(() => (this._stopped ? undefined : work()));
+    this._work = done.catch(() => {});
+    return done;
+  }
+
+  syncMembers (members) {
+    return this._run(() => this._sync(Array.isArray(members) ? members : []));
+  }
+
+  async _sync (members) {
     await this.ensureMic();
-    const list = Array.isArray(members) ? members : [];
     const seen = new Set();
-    for (const remote of list) {
+    for (const remote of members) {
       const id = String(remote.webrtcPeerId || '');
       if (!id || id === this.localPeerId) continue;
       seen.add(id);
-      if (!this.pcs.has(id)) {
+      const row = this.pcs.get(id);
+      if (row) await this._check(row);
+      else {
         await this._addPeer(remote);
+        for (const signal of this._held.get(id) || []) await this._signal(id, signal);
+        this._held.delete(id);
       }
     }
     for (const id of [...this.pcs.keys()]) {
@@ -199,85 +245,203 @@ class VoiceMesh {
   }
 
   async _addPeer (remote) {
+    const row = {
+      id: String(remote.webrtcPeerId),
+      remote,
+      offers: groupVoice.shouldOffer(this.localMember, remote),
+      pc: null,
+      audio: null,
+      call: null,
+      session: null,
+      early: [],
+      late: [],
+      described: null,
+      tries: 0,
+      downSince: Date.now(),
+      connectedAt: 0,
+      helloAt: 0
+    };
+    this.pcs.set(row.id, row);
+    if (row.offers) await this._offer(row);
+    else this._hello(row);
+  }
+
+  _hello (row) {
+    row.helloAt = Date.now();
+    this._emit(row, { type: 'hello' });
+  }
+
+  async _offer (row) {
+    row.tries++;
+    const pc = this._open(row, randomId());
+    const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: false });
+    await pc.setLocalDescription(offer);
+    this._describe(row, pc);
+  }
+
+  /** Send the offer or answer: one message, because every node on the way carries it. */
+  _describe (row, pc) {
+    const send = () => {
+      if (row.pc !== pc || row.described === pc || this._stopped) return;
+      row.described = pc;
+      this._emit(row, { type: 'sdp', sdp: pc.localDescription });
+    };
+    if (pc.iceGatheringState !== 'new' && pc.iceGatheringState !== 'gathering') return send();
+    pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') send(); };
+    setTimeout(send, GATHER_MS);
+  }
+
+  /** A fresh connection for `row`, replacing the one before. */
+  _open (row, call) {
     const RTC = this.RTCPeerConnection;
     if (typeof RTC !== 'function') throw new Error('RTCPeerConnection unavailable');
-    const id = String(remote.webrtcPeerId);
+    if (row.pc) this._closeConnection(row);
     const pc = new RTC({ iceServers: this.iceServers });
-    const row = { pc, remote, audio: null };
-    this.pcs.set(id, row);
-
+    row.pc = pc;
+    row.call = call;
+    row.late = [];
+    row.downSince = Date.now();
+    row.connectedAt = 0;
     pc.onicecandidate = (ev) => {
-      if (!ev || !ev.candidate) return;
-      this._emit(id, { type: 'ice', candidate: ev.candidate });
+      // Before that the description carries it.
+      if (!ev || !ev.candidate || row.pc !== pc || row.described !== pc) return;
+      row.late.push(ev.candidate);
+      if (row.late.length > 1) return;
+      setTimeout(() => {
+        const candidates = row.late;
+        row.late = [];
+        if (row.pc === pc && candidates.length) this._emit(row, { type: 'ice', candidates });
+      }, GATHER_MS);
     };
     pc.ontrack = (ev) => {
       const stream = ev && ev.streams && ev.streams[0];
-      if (!stream || typeof document === 'undefined') return;
-      let audio = row.audio;
-      if (!audio) {
-        audio = document.createElement('audio');
-        audio.autoplay = true;
-        audio.playsInline = true;
-        row.audio = audio;
+      if (!stream || row.pc !== pc || typeof document === 'undefined') return;
+      if (!row.audio) {
+        row.audio = document.createElement('audio');
+        row.audio.autoplay = true;
+        row.audio.playsInline = true;
       }
-      audio.srcObject = stream;
-      audio.muted = this.deafened;
-      if (this.outputDeviceId && typeof audio.setSinkId === 'function') {
-        audio.setSinkId(this.outputDeviceId).catch(() => {});
+      row.audio.srcObject = stream;
+      row.audio.muted = this.deafened;
+      if (this.outputDeviceId && typeof row.audio.setSinkId === 'function') {
+        row.audio.setSinkId(this.outputDeviceId).catch(() => {});
       }
     };
+    pc.onconnectionstatechange = () => {
+      if (row.pc !== pc) return;
+      this._noteState(row);
+      if (this.onState) this.onState();
+    };
+    for (const track of (this.localStream && this.localStream.getAudioTracks()) || []) pc.addTrack(track, this.localStream);
+    return pc;
+  }
 
-    const stream = this.localStream;
-    if (stream) {
-      for (const track of stream.getAudioTracks()) {
-        pc.addTrack(track, stream);
-      }
-    }
-
-    if (groupVoice.shouldOffer(this.localMember, remote)) {
-      const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: false });
-      await pc.setLocalDescription(offer);
-      this._emit(id, { type: 'sdp', sdp: pc.localDescription });
+  _noteState (row) {
+    if (row.pc && row.pc.connectionState === 'connected') {
+      if (!row.connectedAt) row.connectedAt = Date.now();
+      row.downSince = 0;
+      row.tries = 0;
+    } else if (!row.downSince) {
+      row.downSince = Date.now();
+      row.connectedAt = 0;
     }
   }
 
-  _emit (toPeerId, signal) {
+  /** Bring a call that is down back up. */
+  async _check (row) {
+    this._noteState(row);
+    if (!row.downSince) return;
+    const now = Date.now();
+    const patience = Math.min(RESTART_MAX_MS, RESTART_MS * 2 ** Math.max(0, row.tries - 1));
+    const over = now - row.downSince > patience;
+    if (row.offers) {
+      if (over || (row.pc && row.pc.connectionState === 'failed' && now - row.downSince > HELLO_MS)) await this._offer(row);
+    } else if (now - row.helloAt > (row.call && !over ? RESTART_MS : HELLO_MS)) this._hello(row);
+  }
+
+  /** `connected`, `connecting`, or `blocked` once several tries have failed. */
+  stateOf (peerId) {
+    const row = this.pcs.get(String(peerId));
+    if (!row) return 'connecting';
+    if (!row.downSince) return 'connected';
+    return row.tries > 2 ? 'blocked' : 'connecting';
+  }
+
+  /** What cannot be delivered is made up for by `_check`. */
+  _emit (row, signal) {
     if (typeof this.sendSignal !== 'function') return;
-    Promise.resolve(this.sendSignal(toPeerId, signal)).catch(() => {});
+    const full = Object.assign({ session: this.session, call: row.call }, signal);
+    row.sending = Promise.resolve(row.sending).then(() => this.sendSignal(row.id, full)).catch(() => {});
   }
 
-  async handleSignal (fromPeerId, signal) {
-    if (this._stopped || !signal) return;
-    const id = String(fromPeerId || '');
-    if (!id) return;
-    let row = this.pcs.get(id);
-    if (!row) {
-      await this._addPeer({ webrtcPeerId: id, joinedAt: Date.now() + 1 });
-      row = this.pcs.get(id);
-    }
+  handleSignal (fromPeerId, signal) {
+    return this._run(async () => {
+      const id = String(fromPeerId || '');
+      if (!id || !signal || id === this.localPeerId) return;
+      if (this.pcs.has(id)) return this._signal(id, signal);
+      if (!this._held.has(id) && this._held.size >= HELD_PEERS) this._held.delete(this._held.keys().next().value);
+      const held = this._held.get(id) || [];
+      if (held.length < HELD_SIGNALS) held.push(signal);
+      this._held.set(id, held);
+    });
+  }
+
+  async _signal (id, signal) {
+    const row = this.pcs.get(id);
     if (!row) return;
-    const pc = row.pc;
+    const restarted = !!(row.session && signal.session && signal.session !== row.session);
+    if (signal.session) row.session = signal.session;
+    if (signal.type === 'hello') {
+      if (!row.offers) return;
+      this._noteState(row);
+      const age = Date.now() - (row.connectedAt || row.downSince);
+      // It has no call: it restarted, our offer got lost, or the call died on its side only.
+      const answered = !!(row.pc && row.pc.remoteDescription);
+      if (restarted || age > (answered ? RESTART_MS : HELLO_MS - 1000)) await this._offer(row);
+      return;
+    }
     if (signal.type === 'sdp' && signal.sdp) {
-      const desc = signal.sdp;
-      await pc.setRemoteDescription(desc);
-      if (desc.type === 'offer') {
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        this._emit(id, { type: 'sdp', sdp: pc.localDescription });
+      if (signal.sdp.type === 'offer') {
+        if (row.offers) return;
+        row.tries++;
+        const pc = this._open(row, signal.call || null);
+        await pc.setRemoteDescription(signal.sdp);
+        await this._addEarly(row);
+        await pc.setLocalDescription(await pc.createAnswer());
+        this._describe(row, pc);
+      } else if (row.offers && row.pc && signal.call === row.call && !row.pc.remoteDescription) {
+        await row.pc.setRemoteDescription(signal.sdp);
+        await this._addEarly(row);
       }
       return;
     }
-    if (signal.type === 'ice' && signal.candidate && typeof pc.addIceCandidate === 'function') {
-      try { await pc.addIceCandidate(signal.candidate); } catch (_) { /* ignore */ }
+    if (signal.type === 'ice' && (signal.candidates || signal.candidate)) {
+      // A candidate can overtake the offer or answer it belongs to.
+      row.early.push(signal);
+      if (row.early.length > HELD_SIGNALS) row.early.shift();
+      if (row.pc && row.pc.remoteDescription) await this._addEarly(row);
     }
+  }
+
+  async _addEarly (row) {
+    const mine = row.early.filter((s) => (s.call || null) === row.call);
+    row.early = row.early.filter((s) => (s.call || null) !== row.call);
+    for (const candidate of mine.flatMap((s) => s.candidates || [s.candidate])) {
+      try { await row.pc.addIceCandidate(candidate); } catch (_) { /* one bad candidate */ }
+    }
+  }
+
+  _closeConnection (row) {
+    const pc = row.pc;
+    row.pc = null;
+    if (row.audio) row.audio.srcObject = null;
+    if (pc) try { pc.close(); } catch (_) { /* ignore */ }
   }
 
   _closePeer (id) {
     const row = this.pcs.get(id);
     this.pcs.delete(id);
-    if (!row) return;
-    try { row.pc.close(); } catch (_) { /* ignore */ }
-    if (row.audio && row.audio.srcObject) row.audio.srcObject = null;
+    if (row) this._closeConnection(row);
   }
 
   stop () {
@@ -296,6 +460,8 @@ class VoiceMesh {
 module.exports = {
   VoiceMesh,
   ICE_SERVERS,
+  RESTART_MS,
+  HELLO_MS,
   VAD_HANGOVER_MS,
   rmsFromTimeDomain
 };

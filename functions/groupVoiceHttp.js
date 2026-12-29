@@ -1,13 +1,20 @@
 'use strict';
 
 /**
- * LiveRelay HTTP + Hub signaling for group voice.
- * Presence is Fabric CONTRACT_MESSAGE; ICE is Hub SendWebRTCSignal.
+ * LiveRelay side of group voice: rooms and call setup over the group's Fabric
+ * contract. The page carries the audio.
  */
 
 const groupVoice = require('./groupVoice');
-const groupVoiceHub = require('./groupVoiceHub');
+const { sealGroupChatBody, openGroupChatBody } = require('./groupChatSeal');
+const { keyFromIdentity, pubkeysMatch } = require('./identity');
 const groupVoiceSettings = require('./groupVoiceSettings');
+
+/** The page that carries the audio asks for signals constantly; without it, leave. */
+const ABANDONED_MS = 150000;
+const SIGNAL_QUEUE_LIMIT = 256;
+/** A signal can overtake its sender's Join by this much. */
+const SIGNAL_WAIT_MS = 10000;
 
 function ensureState (relay) {
   if (!relay._voiceState) relay._voiceState = groupVoice.emptyRooms();
@@ -55,9 +62,9 @@ function localActor (relay, viewer) {
 
 function snapshotOf (relay) {
   const state = ensureState(relay);
-  return Object.assign(groupVoice.snapshot(state, {
-    hubOrigin: groupVoiceHub.coordinatorOrigin(process.env)
-  }), {
+  const net = relay.fabricNetwork;
+  return Object.assign(groupVoice.snapshot(state), {
+    unreachable: !!(state.local.groupId && !(net && net.ready && net.status().fabricConnected > 0)),
     settings: relay._voiceSettings || groupVoiceSettings.defaultVoiceSettings()
   });
 }
@@ -74,46 +81,55 @@ function publishVoice (relay, group, type, body) {
   }
 }
 
-async function ensureHubSession (relay, peerId) {
-  if (relay._voiceHub && relay._voiceHub.peerId === peerId) return relay._voiceHub;
-  if (relay._voiceHub && typeof relay._voiceHub.close === 'function') {
-    try { relay._voiceHub.close(); } catch (_) { /* ignore */ }
-  }
-  let Message = null;
-  try { Message = require('@fabric/core/types/message'); } catch (_) { Message = null; }
-  const session = new groupVoiceHub.HubSignalingSession({
-    peerId,
-    fetch: relay.settings && relay.settings.voiceHubFetch,
-    WebSocket: relay.settings && relay.settings.voiceHubWebSocket,
-    Message,
-    env: process.env
-  });
-  relay._voiceHub = session;
-  const pubkey = relay._identity && relay._identity.pubkey;
-  const local = ensureState(relay).local;
-  try {
-    await session.register({
-      pubkey,
-      groupId: local.groupId
-    });
-  } catch (_) { /* Hub unreachable — presence still works */ }
-  try { await session.connect(); } catch (_) { /* HTTP send still works */ }
-  return session;
+function setSpeaking (relay, speaking) {
+  ensureState(relay).local.speaking = speaking;
+  publishSpeaking(relay, speaking);
 }
 
-function closeHubSession (relay) {
-  if (relay._voiceHub && typeof relay._voiceHub.close === 'function') {
-    try { relay._voiceHub.close(); } catch (_) { /* ignore */ }
+/** Tell the group this player is in the room. */
+function announce (relay) {
+  const { groupId, webrtcPeerId, pubkey, joinedAt, handle } = ensureState(relay).local;
+  const group = findGroup(relay, groupId);
+  if (!group) return;
+  relay._voiceAnnouncedAt = Date.now();
+  groupVoice.applyJoin(relay._voiceState, { groupId, pubkey, webrtcPeerId, handle, joinedAt });
+  publishVoice(relay, group, groupVoice.JOIN, groupVoice.joinBody({ groupId, pubkey, webrtcPeerId, handle, joinedAt }));
+}
+
+function publishSpeaking (relay, speaking) {
+  const { groupId, pubkey } = ensureState(relay).local;
+  const group = findGroup(relay, groupId);
+  groupVoice.applySpeaking(relay._voiceState, { groupId, pubkey, speaking });
+  if (group) publishVoice(relay, group, groupVoice.SPEAKING, groupVoice.speakingBody({ groupId, speaking }));
+}
+
+function findGroup (relay, groupId) {
+  const gm = relay.groupManager;
+  return (gm && groupId && typeof gm.findGroup === 'function') ? gm.findGroup(groupId) : null;
+}
+
+/** Keep the stay alive: announce it, hold the speaking light, end an abandoned one. */
+function tick (relay) {
+  const { local } = ensureState(relay);
+  if (!local.groupId) return stopTimer(relay);
+  const now = Date.now();
+  if (now - relay._voicePolledAt > ABANDONED_MS) {
+    localLeave(relay, local.pubkey).catch(() => {});
+    return;
   }
-  relay._voiceHub = null;
+  if (now - relay._voiceAnnouncedAt >= groupVoice.ANNOUNCE_MS) announce(relay);
+  if (local.speaking) publishSpeaking(relay, true);
+}
+
+function stopTimer (relay) {
+  clearInterval(relay._voiceTimer);
+  relay._voiceTimer = null;
 }
 
 async function localJoin (relay, group, actor, handle) {
   const state = ensureState(relay);
-  if (state.local.groupId && state.local.groupId !== group.id) {
-    await localLeave(relay, actor, { silent: false });
-  }
-  const webrtcPeerId = groupVoice.webrtcPeerIdFor(actor);
+  if (state.local.groupId) await localLeave(relay, state.local.pubkey);
+  const webrtcPeerId = groupVoice.newWebrtcPeerId(actor);
   const joinedAt = Date.now();
   const applied = groupVoice.applyJoin(state, {
     groupId: group.id,
@@ -124,49 +140,127 @@ async function localJoin (relay, group, actor, handle) {
     joinedAt
   });
   if (!applied.ok) return applied;
+  state.ended = null;
   state.local = {
     groupId: group.id,
     groupName: group.name || null,
     webrtcPeerId,
     pubkey: actor,
-    joinedAt
-  };
-  publishVoice(relay, group, groupVoice.JOIN, groupVoice.joinBody({
-    groupId: group.id,
-    pubkey: actor,
-    webrtcPeerId,
     handle,
-    joinedAt
-  }));
-  await ensureHubSession(relay, webrtcPeerId);
+    joinedAt,
+    speaking: false
+  };
+  relay._voicePolledAt = joinedAt;
+  relay._voiceSignals = [];
+  announce(relay);
+  stopTimer(relay);
+  relay._voiceTimer = setInterval(() => tick(relay), groupVoice.SPEAKING_REPEAT_MS);
+  if (relay._voiceTimer.unref) relay._voiceTimer.unref();
   return { ok: true, voice: snapshotOf(relay) };
 }
 
 async function localLeave (relay, actor, opts = {}) {
   const state = ensureState(relay);
-  const groupId = state.local.groupId;
+  const { groupId, webrtcPeerId } = state.local;
   if (!groupId) return { ok: true, voice: snapshotOf(relay) };
-  const gm = relay.groupManager;
-  const group = gm && typeof gm.findGroup === 'function' ? gm.findGroup(groupId) : null;
-  groupVoice.applyLeave(state, { groupId, pubkey: actor });
-  if (!opts.silent && group) {
-    publishVoice(relay, group, groupVoice.LEAVE, groupVoice.leaveBody({
-      groupId,
-      pubkey: actor,
-      webrtcPeerId: state.local.webrtcPeerId
-    }));
+  const group = findGroup(relay, groupId);
+  stopTimer(relay);
+  relay._voiceSignals = [];
+  state.local = groupVoice.emptyRooms().local;
+  if (opts.reason) state.ended = { groupId, reason: opts.reason };
+  // Moved to another device: the room now lists that one.
+  if (opts.reason !== 'moved') {
+    groupVoice.applyLeave(state, { groupId, pubkey: actor });
+    if (group) publishVoice(relay, group, groupVoice.LEAVE, groupVoice.leaveBody({ groupId, pubkey: actor, webrtcPeerId }));
   }
-  state.local = { groupId: null, groupName: null, webrtcPeerId: null, pubkey: null, joinedAt: 0 };
-  closeHubSession(relay);
   return { ok: true, voice: snapshotOf(relay) };
 }
 
+/**
+ * Send call setup to one member of the room, readable by nobody else.
+ * @param {object} relay
+ * @param {string} toPeerId
+ * @param {object} signal
+ */
+function sendSignal (relay, toPeerId, signal) {
+  const { local, rooms } = ensureState(relay);
+  const group = findGroup(relay, local.groupId);
+  const room = rooms[local.groupId];
+  const to = room && Object.values(room.members).find((m) => m.webrtcPeerId === toPeerId);
+  if (!group || !to) throw new Error('They are not in this room');
+  const sent = publishVoice(relay, group, groupVoice.SIGNAL, {
+    groupId: local.groupId,
+    toPeerId,
+    seal: sealGroupChatBody({
+      mode: 'participant',
+      body: JSON.stringify({ fromPeerId: local.webrtcPeerId, toPeerId, signal }),
+      memberPubkeys: [to.signer]
+    })
+  });
+  if (!sent) throw new Error('Not connected to the group');
+}
+
+function receiveSignal (relay, object, signer) {
+  const { local } = ensureState(relay);
+  if (!object || !local.groupId || object.groupId !== local.groupId || object.toPeerId !== local.webrtcPeerId) return;
+  const { fromPeerId, toPeerId, signal } = JSON.parse(openGroupChatBody(object.seal, {
+    keyOrPrivate: keyFromIdentity(relay._identity),
+    pubkey: relay._identity.pubkey
+  }));
+  if (toPeerId !== local.webrtcPeerId || !fromPeerId || !signal) return;
+  relay._voiceSignals.push({ fromPeerId, toPeerId, signal, signer, at: Date.now() });
+  if (relay._voiceSignals.length > SIGNAL_QUEUE_LIMIT) relay._voiceSignals.shift();
+}
+
+/** Signals from members of the room, each signed by the member it claims to be from. */
+function takeSignals (relay) {
+  const { local, rooms } = ensureState(relay);
+  const members = Object.values((rooms[local.groupId] || { members: {} }).members);
+  const ready = [];
+  relay._voiceSignals = (relay._voiceSignals || []).filter((row) => {
+    const from = members.find((m) => m.webrtcPeerId === row.fromPeerId);
+    if (!from) return Date.now() - row.at < SIGNAL_WAIT_MS;
+    if (pubkeysMatch(from.signer, row.signer)) ready.push({ fromPeerId: row.fromPeerId, toPeerId: row.toPeerId, signal: row.signal });
+    return false;
+  });
+  return ready;
+}
+
 function ingest (relay, type, object, signer, meta) {
+  if (type === groupVoice.SIGNAL) {
+    try { receiveSignal(relay, object, signer); } catch (_) { /* not readable by this device */ }
+    return;
+  }
   const state = ensureState(relay);
+  const { local } = state;
   const groupId = String((object && object.groupId) || (meta && meta.groupId) || '').trim();
   const gm = relay.groupManager;
-  const group = (gm && groupId && typeof gm.findGroup === 'function') ? gm.findGroup(groupId) : null;
-  return groupVoice.ingestFrame(state, type, object, signer, { group, groupId });
+  const out = groupVoice.ingestFrame(state, type, object, signer, {
+    group: findGroup(relay, groupId),
+    groupId,
+    sameActor: gm && typeof gm.sameActor === 'function' ? gm.sameActor.bind(gm) : null
+  });
+  if (local.groupId !== groupId) return out;
+  if (/full/.test(out.error || '')) {
+    // Two joined for the last place: whoever came later gives it up, on every node.
+    const last = groupVoice.listMembers(state.rooms[groupId]).pop();
+    if (last && last.webrtcPeerId === local.webrtcPeerId && Number(object.joinedAt) < local.joinedAt) {
+      localLeave(relay, local.pubkey, { reason: 'full' }).catch(() => {});
+    }
+    return out;
+  }
+  if (!out.ok || !out.added) return out;
+  if (groupVoice.memberKey(out.member.pubkey) === groupVoice.memberKey(local.pubkey)) {
+    localLeave(relay, local.pubkey, { reason: 'moved' }).catch(() => {});
+  } else if (!relay._voiceReply) {
+    // The newcomer has not heard of anyone who joined before it was listening.
+    relay._voiceReply = setTimeout(() => {
+      relay._voiceReply = null;
+      if (ensureState(relay).local.groupId) announce(relay);
+    }, 50 + Math.random() * 400);
+    if (relay._voiceReply.unref) relay._voiceReply.unref();
+  }
+  return out;
 }
 
 /**
@@ -178,15 +272,17 @@ async function tryHandleGroupVoice (relay, ctx) {
 
   if (pathname === `${base}/voice` && method === 'GET') {
     if (!requireAuth()) return true;
-    ensureState(relay);
-    send(200, { type: 'GroupVoice', data: snapshotOf(relay) });
+    const data = snapshotOf(relay);
+    // Relay servers carry a password: only this node's own page gets them.
+    if (data.joined && !remoteAuth) data.relayServers = groupVoice.relayServers(process.env);
+    send(200, { type: 'GroupVoice', data });
     return true;
   }
 
   if (pathname === `${base}/voice/signals` && method === 'GET') {
     if (!requireAuth()) return true;
-    const fromSession = (relay._voiceHub && relay._voiceHub.drain()) || [];
-    send(200, { type: 'GroupVoiceSignals', data: fromSession });
+    relay._voicePolledAt = Date.now();
+    send(200, { type: 'GroupVoiceSignals', data: takeSignals(relay) });
     return true;
   }
 
@@ -204,30 +300,16 @@ async function tryHandleGroupVoice (relay, ctx) {
 
   if (pathname === `${base}/voice/ptt` && method === 'POST') {
     if (!requireAuth()) return true;
-    const actor = localActor(relay, viewer);
-    if (!actor) {
+    if (!localActor(relay, viewer)) {
       send(401, { error: 'Unlock your identity' });
       return true;
     }
-    const state = ensureState(relay);
     const d = await body();
-    const groupId = state.local.groupId;
-    if (!groupId) {
+    if (!ensureState(relay).local.groupId) {
       send(409, { error: 'not in a voice room' });
       return true;
     }
-    const group = gm && gm.findGroup(groupId);
-    groupVoice.applySpeaking(state, {
-      groupId,
-      pubkey: actor,
-      speaking: d.speaking !== false && d.held !== false
-    });
-    if (group) {
-      publishVoice(relay, group, groupVoice.SPEAKING, groupVoice.speakingBody({
-        groupId,
-        speaking: d.speaking !== false && d.held !== false
-      }));
-    }
+    setSpeaking(relay, d.speaking !== false && d.held !== false);
     send(200, { type: 'GroupVoice', data: snapshotOf(relay) });
     return true;
   }
@@ -316,32 +398,22 @@ async function tryHandleGroupVoice (relay, ctx) {
       return true;
     }
     try {
-      const session = await ensureHubSession(relay, state.local.webrtcPeerId);
-      await session.send(toPeerId, signal);
+      sendSignal(relay, toPeerId, signal);
       send(200, { type: 'GroupVoiceSignal', data: { ok: true } });
       return true;
     } catch (e) {
-      send(502, { error: (e && e.message) || 'Hub signaling failed' });
+      send(502, { error: (e && e.message) || 'call setup failed' });
       return true;
     }
   }
 
   if (method === 'POST' && action === 'speaking') {
     const d = await body();
-    const state = ensureState(relay);
-    if (state.local.groupId !== group.id) {
+    if (ensureState(relay).local.groupId !== group.id) {
       send(409, { error: 'join this room first' });
       return true;
     }
-    groupVoice.applySpeaking(state, {
-      groupId: group.id,
-      pubkey: localActor(relay, actor),
-      speaking: d.speaking !== false
-    });
-    publishVoice(relay, group, groupVoice.SPEAKING, groupVoice.speakingBody({
-      groupId: group.id,
-      speaking: d.speaking !== false
-    }));
+    setSpeaking(relay, d.speaking !== false);
     send(200, { type: 'GroupVoice', data: snapshotOf(relay) });
     return true;
   }
@@ -355,6 +427,7 @@ module.exports = {
   ingest,
   localJoin,
   localLeave,
-  closeHubSession,
+  tick,
+  ABANDONED_MS,
   tryHandleGroupVoice
 };

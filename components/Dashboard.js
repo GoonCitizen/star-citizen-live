@@ -7,6 +7,7 @@
  */
 
 const React = require('react');
+const { visibleInterval } = require('../functions/visibleInterval');
 const Onboarding = require('./Onboarding');
 const Identity = require('./Identity');
 const QrScanOverlay = require('./QrScanOverlay');
@@ -21,8 +22,6 @@ const Notifications = require('./Notifications');
 const Groups = require('./Groups');
 const Library = require('./Library');
 const Missions = require('./Missions');
-const Peers = require('./Peers');
-const FabricMessages = require('./FabricMessages');
 const Fleet = require('./Fleet');
 const Settings = require('./Settings');
 const { TelemetryPrompt } = require('./TelemetrySetup');
@@ -30,6 +29,9 @@ const NodeSetup = require('./NodeSetup');
 const { NodeSetupGate } = NodeSetup;
 const Account = require('./Account');
 const Wallet = require('./Wallet');
+const Treasuries = require('./Treasuries');
+const Knowledge = require('./Knowledge');
+const { fetchBalanceSats } = require('../functions/personalWallet');
 const DocumentExchange = require('./DocumentExchange');
 const LogBrowser = require('./LogBrowser');
 const AppSearch = require('./AppSearch');
@@ -39,6 +41,9 @@ const ShipPicker = require('./ShipPicker');
 const LocationPicker = require('./LocationPicker');
 const StarMap = require('./StarMap');
 const MapPage = require('./MapPage');
+const Contacts = require('./Contacts');
+const Calendar = require('./Calendar');
+const Cockpit = require('./Cockpit');
 const missionCharts = require('../functions/missionCharts');
 
 const { FEATURES } = require('../constants');
@@ -111,37 +116,45 @@ function isCumulativeAnalytics (j) {
 }
 
 // Top-level features, listed along the top of the dashboard (Hub-style).
-// Order is product-facing: Home → Missions → Map → Files (advanced) → Groups → Fleets → Chat → Wallet → Network.
+// Order is product-facing: Home → Missions → Calendar → Map → Files (advanced) → Groups (with Fleets, Treasuries) → Contacts → Chat.
+// Wallet opens from the balance in the identity flyout.
+// The live feed is a Home view; peers and connection options are in Settings → Network.
 // Feature-flagged tabs (see constants.FEATURES) are filtered out when disabled.
 const TABS = [
   ['home', 'Home'],
   ['missions', 'Missions'],
+  ['calendar', 'Calendar'],
   ['map', 'Map'],
   ['documents', 'Files'],
   ['groups', 'Groups'],
+  ['contacts', 'Contacts'],
   ['fleet', 'Fleets'],
   ['chat', 'Chat'],
   ['wallet', 'Wallet'],
-  ['network', 'Network'],
+  ['treasuries', 'Treasuries'],
   ['library', 'Library']
-].filter(([k]) => featureEnabled(k));
+].filter(([k]) => featureEnabled(k === 'treasuries' ? 'wallet' : k));
+// Pages reached from inside the app, so not in the menu.
+const OFF_MENU_TABS = new Set(['wallet', 'treasuries']);
 
-// Network sub-views (Feed + Peers always; Messages when Advanced mode is on).
-const NETWORK_VIEWS = [
-  ['feed', 'Feed'],
-  ['peers', 'Peers']
+// Fleets is a view of the Groups page (`#fleet?id=`). Offline Mode hides Groups,
+// so there Fleets takes its place in the menu.
+const GROUP_VIEWS = [
+  ['groups', 'Groups', 'Chat, members, and shared logs'],
+  ['fleet', 'Fleets', 'Your ships, imports, and fleets others shared'],
+  ['treasuries', 'Treasuries', 'What each group holds, and withdrawals to sign']
 ];
-const NETWORK_ADVANCED_VIEWS = [
-  ['messages', 'Messages']
-];
+
+// Reference collections (`data/knowledge/`), opened from Fleets and the search bar.
+const KNOWLEDGE_TABS = new Set(['ships', 'components']);
 
 // Advanced-only top-level tabs (Files = this node's document catalog).
 const ADVANCED_TABS = new Set(['documents']);
 
 // Notifications is opened from the header bell (not a primary feature tab).
-// Legacy #analyze / #live / #peers / #messages / #devices hash aliases resolve in resolveHash().
+// Older addresses (#intel, #analyze, #live, #network…, #peers, #messages, #devices) resolve in resolveHash().
 const TAB_KEYS = TABS.map(([k]) => k).concat([
-  'notifications', 'analyze', 'live', 'peers', 'messages', 'feed',
+  'notifications',
   'keys', 'signers', 'security', 'privacy'
 ]);
 const ACCOUNT_TABS = new Set(['keys', 'signers', 'security', 'privacy']);
@@ -150,33 +163,36 @@ function preferAccountPages () {
   return isAndroidCompanion();
 }
 
-/** @returns {{ tab: string, networkView: string|null }} */
+/**
+ * `network` is not a page: it opens Settings → Network on `networkView`.
+ * `home` with `networkView: 'feed'` is Home with the live feed open.
+ * @returns {{ tab: string, networkView: string|null }}
+ */
 function resolveHash (rawHash, advancedMode) {
   // Strip ?query so deep links like #fleet?id=… / #groups?id=…&tab=fleets work.
   const { readAppHash } = require('../functions/appHash');
   const { path } = readAppHash(rawHash);
   let h = path;
   if (!h || h === 'analyze') return { tab: 'home', networkView: null };
-  if (h === 'live' || h === 'feed') return { tab: 'network', networkView: 'feed' };
+  if (h === 'live' || h === 'feed' || h === 'network' || h === 'network/feed') return { tab: 'home', networkView: 'feed' };
   if (h === 'peers') return { tab: 'network', networkView: 'peers' };
   if (h === 'devices') h = 'signers';
+  if (h === 'intel') h = 'map';
   if (h === 'messages') {
     return advancedMode
       ? { tab: 'network', networkView: 'messages' }
       : { tab: 'home', networkView: null };
   }
-  if (h === 'network' || h.startsWith('network/')) {
-    const view = h.split('/')[1] || 'feed';
-    const allowed = new Set(NETWORK_VIEWS.map(([k]) => k)
-      .concat(advancedMode ? NETWORK_ADVANCED_VIEWS.map(([k]) => k) : [])
-      .concat(['settings']));
-    return { tab: 'network', networkView: allowed.has(view) ? view : 'feed' };
+  if (h.startsWith('network/')) {
+    const view = h.split('/')[1];
+    const known = view === 'peers' || (view === 'messages' && advancedMode);
+    return { tab: 'network', networkView: known ? view : 'settings' };
   }
   if (TAB_KEYS.includes(h) && TABS.some(([k]) => k === h)) {
     if (!androidDashboardTabVisible(h)) return { tab: 'home', networkView: null };
     return { tab: h, networkView: null };
   }
-  if (h === 'notifications') return { tab: 'notifications', networkView: null };
+  if (h === 'notifications' || KNOWLEDGE_TABS.has(h)) return { tab: h, networkView: null };
   if (ACCOUNT_TABS.has(h)) return { tab: h, networkView: null };
   return { tab: 'home', networkView: null };
 }
@@ -189,6 +205,14 @@ const HOME_VIEWS = [
   ['pilots', 'Pilots']
 ];
 // Advanced-only Home views (Settings → Advanced mode).
+/** Which view explains each Home KPI; the rest open the overview. */
+const HOME_KPI_VIEW = {
+  'Active pilots': 'pilots',
+  'Missions done': 'charts',
+  Completion: 'charts',
+  Deaths: 'pilots',
+  'QT hops': 'quantum'
+};
 const HOME_ADVANCED_VIEWS = [
   ['tree', 'Activity Tree'],
   ['rules', 'Parser rules']
@@ -295,9 +319,8 @@ const CSS = `
     display:grid;gap:14px
   }
   .network-nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:14px 18px 0}
+  body.chat-fill #root > .network-nav{flex:0 0 auto}
   .network-nav .hint{color:var(--muted);font-size:12px;margin-left:4px}
-  .network-nav .gear{margin-left:auto}
-  .network-nav .gear.on{border-color:var(--accent);color:var(--accent);background:rgba(59,130,246,.14)}
   .row{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
   .row.tabs{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;gap:8px;padding-bottom:4px;
     scrollbar-width:thin}
@@ -326,11 +349,17 @@ const CSS = `
   .idchip .id-dot.share{outline:1px solid rgba(56,139,253,.55);outline-offset:1px}
   .idchip .id-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .idchip .id-ship{color:var(--muted);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:110px}
-  .id-flyout{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(268px,94vw);
+  .id-flyout{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(330px,94vw);
     background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 11px;
     box-shadow:0 12px 32px rgba(0,0,0,.45);display:grid;gap:7px}
-  .id-flyout .ff{display:grid;gap:3px}
-  .id-flyout .ff label{font-size:10.5px;color:var(--muted);letter-spacing:.02em}
+  .id-flyout .ff,.id-flyout .sp-wrap,.id-flyout .lp-wrap{display:grid;grid-template-columns:68px minmax(0,1fr);gap:4px 8px;align-items:center}
+  .id-flyout .ff label,.id-flyout .sp-wrap label,.id-flyout .lp-wrap label{font-size:11.5px;color:var(--muted)}
+  .id-flyout .sp-hits,.id-flyout .lp-hits{grid-column:1 / -1;max-height:120px}
+  .id-wallet{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);
+    background:var(--panel2);color:var(--text);font:inherit;font-size:12.5px;cursor:pointer;text-align:left}
+  .id-wallet:hover,.id-wallet:focus-visible{border-color:var(--accent)}
+  .id-wallet b{margin-left:auto;font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .id-net{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:5px;background:rgba(210,153,34,.18);color:var(--warn)}
   .id-flyout select,.id-flyout input{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);
     border-radius:6px;padding:5px 8px;font-size:12px;box-sizing:border-box}
   .id-flyout .ff-inline{display:flex;gap:6px;align-items:stretch}
@@ -342,10 +371,10 @@ const CSS = `
   .id-flyout .actions .btn{background:var(--panel2);border:1px solid var(--line);color:var(--text);
     border-radius:6px;padding:5px 9px;font-size:11.5px;cursor:pointer;font-weight:600}
   .id-flyout .actions .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-  .id-flyout .sp-wrap{gap:4px}
-  .id-flyout .sp-row input{padding:5px 8px;font-size:12px}
-  .id-flyout .sp-btn{padding:5px 8px;font-size:11px}
-  .id-flyout .sp-hits{max-height:120px}
+  .id-flyout .ff-inline select{flex:none;width:84px}
+  .id-flyout .sp-row,.id-flyout .lp-row{flex-wrap:nowrap}
+  .id-flyout .sp-row input,.id-flyout .lp-row input{padding:5px 8px;font-size:12px}
+  .id-flyout .sp-btn,.id-flyout .lp-btn{padding:5px 8px;font-size:11px}
   .counts{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:12.5px}
   .counts b{color:var(--text)}
   .counts .k b{color:var(--kill)}
@@ -470,6 +499,56 @@ const CSS = `
   .home-share-btn.share-off{border-color:#d29922;color:#d29922}
   .home-views{display:flex;flex-wrap:wrap;gap:6px;padding:12px 14px;align-items:center}
   .home-flyover{border-top:1px solid var(--line)}
+  /* Home: one toolbar row, one KPI row, and a stage that takes what is left. */
+  body.home-fill{overflow:hidden}
+  body.home-fill #root{display:flex;flex-direction:column;overflow:hidden}
+  body.home-fill #root > header{flex:0 0 auto;position:relative}
+  main.home-main{display:flex;flex-direction:column;gap:10px;flex:1 1 0;min-height:0}
+  .home-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:none}
+  .home-bar .home-views,.home-bar .home-tools{padding:0;gap:6px}
+  .home-bar .home-tools{margin-left:auto}
+  .home-bar .tab{padding:4px 10px;font-size:12.5px}
+  .home-bar .home-tools .gear{padding:4px 8px}
+  .home-history{color:var(--muted);font-size:12.5px;flex:none}
+  .home-kpis{display:flex;gap:6px;padding:0;flex:none}
+  .home-kpis .mc{flex:1 1 auto;min-width:0;padding:4px 8px;font:inherit;cursor:pointer;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;text-align:center}
+  .home-kpis .mc:hover{border-color:var(--accent)}
+  .home-kpis .mc .l{font-size:11.5px}
+  .home-kpis .mc .v{font-size:13.5px}
+  .home-stage{flex:1 1 0;min-height:0;position:relative}
+  .home-sheet,.home-popover{position:absolute;overflow:auto;background:var(--bg);border-radius:10px}
+  .home-sheet{inset:0;z-index:5;border-radius:0;display:grid;gap:10px;grid-template-columns:1fr 1fr;align-content:start;
+    grid-auto-rows:max-content}
+  .home-sheet .panel{min-height:0}
+  .home-sheet.charts{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .home-sheet.charts .panel.full{grid-column:auto}
+  .home-sheet .panel:nth-child(2) h2{padding-right:76px}
+  .home-sheet.charts .panel:nth-child(2) h2{padding-right:14px}
+  .home-sheet.charts .panel:nth-child(4) h2{padding-right:76px}
+  .home-sheet-close{position:absolute;right:10px;top:7px;z-index:2}
+  .home-sheet .home-grid,.ck-rest .home-grid{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;padding:10px}
+  .home-sheet .home-card,.ck-rest .home-card{padding:9px 11px;gap:3px}
+  .home-sheet .hc-title,.ck-rest .hc-title{font-size:13.5px}
+  .home-sheet .hc-desc,.ck-rest .hc-desc{font-size:12px;line-height:1.35}
+  .home-sheet .hc-stat,.ck-rest .hc-stat{display:none}
+  .home-sheet .smap{grid-template-columns:minmax(0,3fr) minmax(0,2fr);align-items:start}
+  .home-sheet .smap-list,.home-sheet .smap > .smap-empty:last-child{grid-column:2;grid-row:1 / 4}
+  .home-popover{right:0;top:0;z-index:6;width:min(760px,100%);max-height:100%;background:var(--panel);
+    border:1px solid var(--line);box-shadow:0 12px 32px rgba(0,0,0,.45)}
+  .home-popover .home-flyover{border-top:0;padding-right:60px}
+  @media(max-width:820px){
+    .home-sheet{grid-template-columns:minmax(0,1fr)}
+    .home-sheet.charts h2 .sub{display:none}
+  }
+  @media(max-width:640px){
+    .home-sheet.charts{grid-template-columns:minmax(0,1fr)}
+    .home-sheet.charts .panel:nth-child(2) h2{padding-right:76px}
+  }
+  .home-sheet .smap-canvas{max-height:max(200px,calc(100vh - 390px))}
+  @media(max-width:760px),(max-height:640px){.home-main > .home-kpis{display:none}}
+  @media(max-height:760px),(max-width:760px){.ck-rest .hc-desc{display:none}}
+  @media(max-height:640px){.home-sheet .lbr{padding-top:3px;padding-bottom:3px}}
   .gc-modal-backdrop{position:fixed;inset:0;z-index:10040;background:rgba(0,0,0,.55);
     display:flex;align-items:center;justify-content:center;padding:16px}
   .gc-modal{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;
@@ -477,9 +556,27 @@ const CSS = `
     box-shadow:0 12px 40px rgba(0,0,0,.45)}
   .gc-modal > .panel{border:none;border-radius:0;min-height:0}
   .gc-modal > .panel + .panel{border-top:1px solid var(--line)}
-  .live-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 14px}
-  .live-bar .sub{flex:1;color:var(--muted);font-size:12px}
+  .live-stream h2 .sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .live-stream h2 .btn{margin-left:0;flex:none}
+  .live-filters .sub{color:var(--muted);font-size:12px;white-space:nowrap}
   .live-stream{display:flex;flex-direction:column;max-height:calc(100vh - 220px);min-height:420px}
+  /* On Home the feed takes the height that is left and only its list scrolls. */
+  .home-stage .live-stream{height:100%;min-height:0;max-height:none}
+  .home-sheet.feed{display:block;overflow:hidden}
+  .home-sheet.feed .live-stream h2{padding-right:76px}
+  .home-stage .live-filters{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:8px 14px}
+  .home-stage .live-filters .slrow{margin-bottom:0}
+  .home-stage .live-filters .slrow:last-child{flex:1 1 220px;flex-wrap:nowrap}
+  .home-sheet.feed .home-sheet-close{top:17px}
+  .home-stage .live-filters .flab{min-width:0;flex:none}
+  @media(max-width:900px),(max-height:700px){
+    .home-stage .live-filters{padding:6px 14px;gap:6px 14px}
+    .home-stage .live-filters .slrow{flex-wrap:nowrap;max-width:100%;overflow-x:auto;scrollbar-width:none}
+    .home-stage .live-filters .chip{flex:none;padding:2px 8px}
+    .home-stage .live-filters input[type=text]{padding-top:4px;padding-bottom:4px}
+    .home-stage .live-msgs{padding:8px 10px;gap:6px}
+  }
+  @media(max-width:600px){.home-stage .live-stream h2 .sub{visibility:hidden}}
   .live-filters{padding:10px 14px;border-bottom:1px solid var(--line);display:grid;gap:6px}
   .live-filters input[type=text]{min-width:0;width:100%;max-width:480px}
   .live-msgs{flex:1;overflow:auto;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
@@ -620,11 +717,13 @@ class Dashboard extends React.Component {
       (typeof window !== 'undefined' && window.location.hash) || '',
       advancedMode
     );
+    const opensNetwork = resolved.tab === 'network';
     this.state = {
       advancedMode,
       offlineMode: offlineBoot,
-      tab: (offlineBoot && offlineMode.tabHidden(resolved.tab)) ? 'home' : resolved.tab,
-      networkView: resolved.networkView || 'feed',
+      tab: opensNetwork || (offlineBoot && offlineMode.tabHidden(resolved.tab)) ? 'home' : resolved.tab,
+      // Which part of Settings → Network is open.
+      networkView: opensNetwork ? resolved.networkView : 'settings',
       status: '…',
       online: false,
       counts: {
@@ -669,7 +768,8 @@ class Dashboard extends React.Component {
       bitcoinEnable: isAndroidCompanion() ? false : null, // null until /settings; then runtime.bitcoin.enable
       documentsEnable: isAndroidCompanion() ? false : null, // null until /settings; then runtime.documents.enable
       documentsRuntime: null,
-      showSettings: false,
+      showSettings: opensNetwork && !offlineBoot,
+      settingsSection: opensNetwork ? 'network' : null,
       showIdentity: false,
       chatUnread: 0,
       notifyPending: 0,
@@ -705,7 +805,7 @@ class Dashboard extends React.Component {
       showFabricImport: false,
       showQrScan: false,
       qrScanError: null,
-      homeView: null,          // exclusive activity tab: charts|quantum|pilots|tree|rules
+      homeView: resolved.networkView === 'feed' ? 'feed' : null, // open view: feed|overview|charts|quantum|pilots|tree|rules
       homeFiltersOpen: false,  // flyover toggle
       azLogScope: readHomeLogScope(), // 'all' (default) | 'mine'
       shareLogsGlobal: false,
@@ -727,7 +827,7 @@ class Dashboard extends React.Component {
       siteSession: null,
       capabilityChecked: false
     };
-    this._timer = null;
+    this._stopPoll = null;
     this._copiedTimers = {};
     this._identityUnsub = null;
     this._feedRef = React.createRef();
@@ -859,18 +959,22 @@ class Dashboard extends React.Component {
       }
     });
     this.syncChatFillClass();
-    this._timer = setInterval(() => {
+    this._stopPoll = visibleInterval(() => {
       if (this.state.auto && !this.isStaticClient() && !this.isPublicVisitor()) this.poll();
     }, 2000);
-    this._analyticsTimer = androidSurface('heatmap')
-      ? setInterval(() => {
+    this._stopAnalytics = androidSurface('heatmap')
+      ? visibleInterval(() => {
         if (this.state.auto && !this.isStaticClient() && !this.isPublicVisitor()) this.fetchAnalytics();
       }, 15000)
       : null;
-    this._presenceTimer = setInterval(() => {
+    this._stopPresence = visibleInterval(() => {
       if (!this.isStaticClient() && !this.isPublicVisitor()) this.loadPresenceChip();
     }, 15000);
+    this.rememberGroup();
+    // The feed and Settings → Network open over a page and keep no address of their own.
+    if (resolveHash(window.location.hash, this.state.advancedMode).networkView) this.replaceHash('');
     this._onHash = () => {
+      this.rememberGroup();
       const h = String(window.location.hash || '').replace(/^#/, '');
       if (h === 'analyze') {
         try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (_) { /* ignore */ }
@@ -878,7 +982,7 @@ class Dashboard extends React.Component {
         return;
       }
       const { tab, networkView } = resolveHash(h, this.state.advancedMode);
-      if (tab !== this.state.tab || (tab === 'network' && networkView !== this.state.networkView)) {
+      if (tab !== this.state.tab || networkView) {
         this.showTab(tab, { fromHash: true, networkView });
       }
     };
@@ -927,7 +1031,7 @@ class Dashboard extends React.Component {
   }
 
   componentDidUpdate (_prevProps, prevState) {
-    if (prevState.tab !== this.state.tab) this.syncChatFillClass();
+    this.syncChatFillClass();
   }
 
   componentWillUnmount () {
@@ -935,23 +1039,33 @@ class Dashboard extends React.Component {
     if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
     if (this._identityUnsub) this._identityUnsub();
     if (this._invitationUnsub) this._invitationUnsub();
-    if (this._timer) clearInterval(this._timer);
-    if (this._analyticsTimer) clearInterval(this._analyticsTimer);
-    if (this._presenceTimer) clearInterval(this._presenceTimer);
+    if (this._stopPoll) this._stopPoll();
+    if (this._stopAnalytics) this._stopAnalytics();
+    if (this._stopPresence) this._stopPresence();
     Object.values(this._copiedTimers).forEach(clearTimeout);
-    try { document.body.classList.remove('chat-fill'); } catch (_) { /* ignore */ }
+    try { document.body.classList.remove('chat-fill', 'home-fill'); } catch (_) { /* ignore */ }
     try {
       const { applyDocumentTheme } = require('../functions/groupPrimaryColor');
       applyDocumentTheme(null);
     } catch (_) { /* ignore */ }
   }
 
-  /** Chat / Fleet own the viewport: no document scroll; panes scroll internally. */
+  /**
+   * Chat / Fleet and the desktop Home own the viewport: no document scroll;
+   * panes scroll internally.
+   */
   syncChatFillClass () {
     try {
       const fill = this.state.tab === 'chat' || this.state.tab === 'fleet';
       document.body.classList.toggle('chat-fill', fill);
+      document.body.classList.toggle('home-fill', this.homeFills());
     } catch (_) { /* ignore */ }
+  }
+
+  /** Home fills the window where it has the cockpit (not Android, not the sign-in page). */
+  homeFills () {
+    return this.state.tab === 'home' && androidSurface('heatmap') &&
+      !this.isStaticClient() && !this.isPublicVisitor();
   }
 
   isOfflineMode () {
@@ -1011,6 +1125,7 @@ class Dashboard extends React.Component {
         nickname: (res.settings && res.settings.nickname) || null,
         meshPubkey: (res.runtime && res.runtime.identity) || this.state.meshPubkey || null,
         bitcoinEnable: bitcoin ? bitcoin.enable === true : null,
+        bitcoinNetwork: (bitcoin && bitcoin.network) || null,
         documentsEnable: documents ? documents.enable === true : null,
         documentsRuntime: documents,
         primaryGroupColor: primaryColor,
@@ -1206,6 +1321,40 @@ class Dashboard extends React.Component {
     }
   }
 
+  /** Personal balance for the flyout: asked for when it opens, at most every 30 seconds. */
+  async loadWalletBalance () {
+    const { identityPubkey } = this.state;
+    if (!identityPubkey || !this.walletVisible()) return;
+    const last = this._balanceAsked;
+    if (last && last.identityPubkey === identityPubkey && Date.now() - last.at < 30000) return;
+    this._balanceAsked = { identityPubkey, at: Date.now() };
+    const sats = await fetchBalanceSats();
+    if (this.state.identityPubkey !== identityPubkey) return;
+    if (sats === null) this._balanceAsked = null; // ask again next time
+    this.setState({ walletBalance: { identityPubkey, sats } });
+  }
+
+  renderWalletBalance () {
+    if (!this.state.identityPubkey || !this.walletVisible()) return null;
+    const known = this.state.walletBalance;
+    const mine = known && known.identityPubkey === this.state.identityPubkey ? known : null;
+    const network = this.state.bitcoinNetwork;
+    return React.createElement('button', {
+      type: 'button',
+      className: 'id-wallet',
+      title: 'Open your personal wallet',
+      onClick: () => {
+        this.setState({ showIdFlyout: false });
+        this.showTab('wallet');
+      }
+    },
+    React.createElement('span', null, '₿ Wallet'),
+    // Coins on a test network have no value; say which one it is.
+    network && network !== 'mainnet' ? React.createElement('span', { className: 'id-net' }, network) : null,
+    React.createElement('b', null, !mine ? 'Loading…' : (mine.sats === null ? 'Unavailable' : mine.sats.toLocaleString() + ' sats')),
+    React.createElement('span', { 'aria-hidden': 'true' }, '›'));
+  }
+
   renderIdentityFlyout () {
     if (!this.state.showIdFlyout) return null;
     const busy = this.state.presenceBusy;
@@ -1214,34 +1363,56 @@ class Dashboard extends React.Component {
       className: 'id-flyout',
       onClick: (e) => e.stopPropagation()
     },
+    this.renderWalletBalance(),
     this.state.offlineMode
       ? React.createElement('div', { className: 'hint' },
         'Offline Mode is on. Presence and device link stay on this machine.')
       : React.createElement('div', { className: 'ff' },
-      React.createElement('label', null, 'Online'),
-      React.createElement('select', {
-        value: this.state.presenceAvailability || 'auto',
-        disabled: busy || !pk,
-        title: this.state.presenceSharing
-          ? 'Sharing presence on the mesh'
-          : 'Local until Online/Offline (enables sharing)',
-        onChange: (e) => {
-          const availability = e.target.value;
-          const patch = { presenceAvailability: availability };
-          // Going Online/Offline from the chip implies sharing so peers can see it.
-          if (availability === 'online' || availability === 'offline') {
-            patch.sharePresence = true;
-            patch.presenceVisibility = 'peers';
-          }
-          this.putPresenceQuick(patch);
-        }
-      },
-      React.createElement('option', { value: 'auto' },
-        androidSurface('corpus') ? 'Auto (Game.log)' : 'Auto'),
-      React.createElement('option', { value: 'online' }, 'Online'),
-      React.createElement('option', { value: 'offline' }, 'Offline')
-      )
-    ),
+        React.createElement('label', null, 'Status'),
+        React.createElement('div', { className: 'ff-inline' },
+          React.createElement('select', {
+            'aria-label': 'Online',
+            value: this.state.presenceAvailability || 'auto',
+            disabled: busy || !pk,
+            title: (androidSurface('corpus') ? 'Auto follows Game.log. ' : '') + (this.state.presenceSharing
+              ? 'Sharing presence on the mesh'
+              : 'Local until Online/Offline (enables sharing)'),
+            onChange: (e) => {
+              const availability = e.target.value;
+              const patch = { presenceAvailability: availability };
+              // Going Online/Offline from the chip implies sharing so peers can see it.
+              if (availability === 'online' || availability === 'offline') {
+                patch.sharePresence = true;
+                patch.presenceVisibility = 'peers';
+              }
+              this.putPresenceQuick(patch);
+            }
+          },
+          React.createElement('option', { value: 'auto' }, 'Auto'),
+          React.createElement('option', { value: 'online' }, 'Online'),
+          React.createElement('option', { value: 'offline' }, 'Offline')
+          ),
+          React.createElement('input', {
+            type: 'text',
+            maxLength: 64,
+            placeholder: 'Short status…',
+            'aria-label': 'Status text',
+            value: this.state.statusDraft || '',
+            disabled: busy || !pk,
+            onChange: (e) => this.setState({ statusDraft: e.target.value }),
+            onKeyDown: (e) => {
+              if (e.key === 'Enter') this.putPresenceQuick({ presenceStatusText: this.state.statusDraft });
+            }
+          }),
+          React.createElement('button', {
+            type: 'button',
+            className: 'btn',
+            disabled: busy || !pk,
+            title: 'Publish status text',
+            onClick: () => this.putPresenceQuick({ presenceStatusText: this.state.statusDraft })
+          }, 'Set')
+        )
+      ),
     this.state.offlineMode ? null : React.createElement(ShipPicker, {
       compact: true,
       disabled: busy || !pk,
@@ -1267,29 +1438,6 @@ class Dashboard extends React.Component {
       detectedPlace: this.state.detectedDestination,
       onSelect: (slug) => this.setPublishedPlaceQuick('destination', slug)
     }),
-    this.state.offlineMode ? null : React.createElement('div', { className: 'ff' },
-      React.createElement('label', null, 'Status'),
-      React.createElement('div', { className: 'ff-inline' },
-        React.createElement('input', {
-          type: 'text',
-          maxLength: 64,
-          placeholder: 'Short status…',
-          value: this.state.statusDraft || '',
-          disabled: busy || !pk,
-          onChange: (e) => this.setState({ statusDraft: e.target.value }),
-          onKeyDown: (e) => {
-            if (e.key === 'Enter') this.putPresenceQuick({ presenceStatusText: this.state.statusDraft });
-          }
-        }),
-        React.createElement('button', {
-          type: 'button',
-          className: 'btn',
-          disabled: busy || !pk,
-          title: 'Publish status text',
-          onClick: () => this.putPresenceQuick({ presenceStatusText: this.state.statusDraft })
-        }, 'Set')
-      )
-    ),
     this.state.offlineMode ? null : React.createElement('div', { className: 'hint' },
       this.state.presenceSharing ? 'Sharing on mesh' : 'Local until Online/Offline'),
     React.createElement('div', { className: 'actions' },
@@ -1582,46 +1730,50 @@ class Dashboard extends React.Component {
     );
   }
 
+  replaceHash (hash) {
+    if ((window.location.hash || '') === hash) return;
+    history.replaceState(null, '', window.location.pathname + window.location.search + hash);
+  }
+
+  /** Address of the page that is open now. */
+  tabHash () {
+    const { tab } = this.state;
+    if (tab === 'home') return '';
+    return (tab === 'groups' && this._groupsHash) || `#${tab}`;
+  }
+
   showTab (tab, opts = {}) {
-    let fromHash = opts.fromHash === true;
     let networkView = opts.networkView == null ? null : opts.networkView;
     if (tab === 'analyze') tab = 'home';
     if (tab === 'live' || tab === 'feed') {
+      tab = 'home';
+      networkView = 'feed';
+    } else if (tab === 'peers' || tab === 'messages') {
+      networkView = tab;
       tab = 'network';
-      networkView = networkView || 'feed';
-    } else if (tab === 'peers') {
-      tab = 'network';
-      networkView = networkView || 'peers';
-    } else if (tab === 'messages') {
-      tab = 'network';
-      networkView = networkView || 'messages';
     }
+    let fromHash = opts.fromHash === true && !networkView;
     if (this.tabHiddenOffline(tab)) {
       tab = 'home';
       networkView = null;
       fromHash = false;
     }
-    const patch = { tab };
     if (tab === 'network') {
-      const views = this.networkViewList().map(([k]) => k).concat(['settings']);
-      const next = networkView || this.state.networkView || 'feed';
-      patch.networkView = views.includes(next) ? next : 'feed';
+      this.openNetworkSettings(networkView);
+      return;
     }
-    if (!fromHash) {
-      let hash = '';
-      if (tab === 'network') {
-        const v = patch.networkView || 'feed';
-        hash = v === 'feed' ? '#network' : `#network/${v}`;
-      } else if (tab !== 'home') {
-        hash = `#${tab}`;
-      }
-      if (window.location.hash !== hash) {
-        history.replaceState(null, '', window.location.pathname + window.location.search + hash);
-      }
-    }
+    if (!fromHash) this.replaceHash(tab === 'home' ? '' : `#${tab}`);
+    const patch = { tab };
+    if (tab === 'home' && networkView === 'feed') Object.assign(patch, { homeView: 'feed', homeFiltersOpen: false, showSettings: false });
     this.setState(patch, () => {
       if (tab === 'home' && !this.state.analytics && androidSurface('heatmap')) this.fetchAnalytics();
     });
+  }
+
+  /** Settings → Network, over the page that is open (`settings`, `peers`, or `messages`). */
+  openNetworkSettings (view) {
+    this.replaceHash(this.tabHash());
+    this.setState({ showSettings: true, settingsSection: 'network', networkView: view || 'settings' });
   }
 
   openAccount (section) {
@@ -1697,6 +1849,8 @@ class Dashboard extends React.Component {
     }, extra), label);
     const items = [
       item('settings', this.preferAccountPages() ? 'Privacy, security & keys' : 'Settings', () => this.openSettingsFromMenu()),
+      // The phone's account pages have no Network section.
+      this.preferAccountPages() && !offline ? item('network', 'Network and peers', () => this.openNetworkSettings('peers')) : null,
       offline ? null : item('import', 'Import invite or share…', () => this.setState({ showFabricImport: true }), {
         'data-testid': 'gc-import-btn',
         title: 'Paste a group invite or fabric: share'
@@ -1728,14 +1882,36 @@ class Dashboard extends React.Component {
     );
   }
 
-  networkViewList () {
-    return NETWORK_VIEWS.concat(
-      this.state.advancedMode ? NETWORK_ADVANCED_VIEWS : []
-    );
+  /** Groups | Fleets | Treasuries. Going back to Groups returns to the group that was open. */
+  showGroupView (view) {
+    if (view === this.state.tab) return;
+    this.rememberGroup();
+    const hash = this._groupsHash;
+    if (view === 'groups' && hash) {
+      history.replaceState(null, '', window.location.pathname + window.location.search + hash);
+      this.showTab('groups', { fromHash: true });
+    } else this.showTab(view);
   }
 
-  setNetworkView (view) {
-    this.showTab('network', { networkView: view });
+  /** Keep the address of the open group; it names the group and its tab. */
+  rememberGroup () {
+    if (/^#groups\?/.test(window.location.hash)) this._groupsHash = window.location.hash;
+  }
+
+  renderGroupViews (page) {
+    if (this.tabHiddenOffline('groups')) return page;
+    const current = GROUP_VIEWS.find(([key]) => key === this.state.tab);
+    return React.createElement(React.Fragment, null,
+      React.createElement('div', { className: 'network-nav group-views' },
+        GROUP_VIEWS.filter(([key]) => TAB_KEYS.includes(key) && androidDashboardTabVisible(key)).map(([key, label]) => React.createElement('button', {
+          key,
+          type: 'button',
+          className: 'tab' + (key === this.state.tab ? ' on' : ''),
+          'aria-pressed': key === this.state.tab,
+          onClick: () => this.showGroupView(key)
+        }, label)),
+        React.createElement('span', { className: 'hint' }, current[2])),
+      page);
   }
 
   openSearchHit (hit, dest) {
@@ -1756,13 +1932,21 @@ class Dashboard extends React.Component {
     }
     const { tab, networkView } = resolveHash(hash, this.state.advancedMode);
     this.showTab(tab, { fromHash: true, networkView });
+    // replaceState is silent: tell a page that is already open about its new id.
+    if (hash && tab === this.state.tab && typeof Event === 'function') window.dispatchEvent(new Event('hashchange'));
   }
 
   setHomeView (key) {
     const next = this.state.homeView === key ? null : key;
-    this.setState({ homeView: next }, () => {
+    this.setState({ homeView: next, homeFiltersOpen: false }, () => {
       if (next === 'tree') this.loadAnalyzeExtras();
     });
+  }
+
+  /** Back to the cockpit: closes the filters first, then the open view. */
+  closeHomeOverlays () {
+    if (this.state.homeFiltersOpen) this.setState({ homeFiltersOpen: false });
+    else this.setState({ homeView: null });
   }
 
   toggleHomeFilters () {
@@ -1879,10 +2063,11 @@ class Dashboard extends React.Component {
 
   homeViewList () {
     if (!androidSurface('heatmap')) return [];
-    const views = HOME_VIEWS.slice();
+    const views = [['feed', 'Live feed'], ['overview', 'Overview']].concat(HOME_VIEWS);
     if (this.state.advancedMode) {
       for (const v of HOME_ADVANCED_VIEWS) views.push(v);
     }
+    views.push(['features', 'Features']);
     return views;
   }
 
@@ -1904,7 +2089,7 @@ class Dashboard extends React.Component {
   filteredFeedItems () {
     return filterLiveFeed(this.state.feed || [], {
       categories: this.state.feedCats,
-      sources: this.state.feedSources,
+      sources: this.isOfflineMode() ? new Set(['local']) : this.state.feedSources,
       keywords: keywordsFrom(this.state.filter)
     });
   }
@@ -2766,7 +2951,9 @@ class Dashboard extends React.Component {
     );
   }
 
-  renderLive () {
+  /** Live feed: what the game, your groups, and peers just did, newest first. */
+  renderLiveFeed () {
+    const offline = this.isOfflineMode();
     const ms = this.state.missionStats || {};
     const info = this.state.loginfo;
     const fmt = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB');
@@ -2780,46 +2967,42 @@ class Dashboard extends React.Component {
     const items = this.filteredFeedItems();
     const cats = this.state.feedCategories || FEED_CATEGORIES;
     const sources = this.state.feedSourcesMeta || FEED_SOURCES;
-    const feedAll = this.state.feed || [];
+    const feedAll = (this.state.feed || []).filter((it) => !offline || it.source === 'local');
     const peerCount = feedAll.filter((it) => it.source === 'peer').length;
     const groupCount = feedAll.filter((it) => it.source === 'group').length;
     const sourcesSel = this.state.feedSources;
-    const localOnly = !!(sourcesSel && sourcesSel.size === 1 && sourcesSel.has('local'));
+    const localOnly = offline || !!(sourcesSel && sourcesSel.size === 1 && sourcesSel.has('local'));
     const mstats = `missions ✅${ms.completed || 0} · ⤺${ms.abandoned || 0} · ✖${ms.failed || 0} · ●${ms.active || 0}` +
       (peerCount ? ` · ${peerCount} peer` : '') +
       (groupCount ? ` · ${groupCount} group` : '');
     const scopeHint = !androidSurface('corpus')
       ? 'Chat, missions, and peer shares — newest first.'
-      : (localOnly
+      : (offline ? 'Your local Game.log, newest first.' : localOnly
         ? 'Showing your local Game.log by default — enable Peers / Groups (or All) to widen context.'
         : 'Parsed Game.log, peer shares, group chat & broadcasts — newest first.');
 
-    return React.createElement('main', null,
-      React.createElement('section', { className: 'panel full live-stream' },
+    return (
+      React.createElement('section', { className: 'panel full live-stream', 'aria-label': 'Live feed' },
         React.createElement('h2', null, '📡 Live feed ',
-          React.createElement('span', { className: 'sub' },
-            '— ', scopeHint, ' ', mstats),
+          React.createElement('span', {
+            className: 'sub',
+            title: [scopeHint, info && info.path].filter(Boolean).join('\n')
+          }, '— ', liveSub, ' · ', mstats),
+          androidSurface('corpus')
+            ? React.createElement('button', {
+              type: 'button', className: 'btn',
+              onClick: () => this.openMyLogs()
+            }, 'My logs…')
+            : null,
           React.createElement('button', {
             className: 'btn',
             type: 'button',
             onClick: () => this.copyAll()
           }, this.state.copyAllLabel)
         ),
-        React.createElement('div', { className: 'live-bar' },
-          React.createElement('span', {
-            className: 'sub',
-            title: (info && info.path) || undefined
-          }, liveSub),
-          androidSurface('corpus')
-            ? React.createElement('button', {
-              type: 'button', className: 'btn',
-              onClick: () => this.openMyLogs()
-            }, 'My logs…')
-            : null
-        ),
         React.createElement('div', { className: 'live-filters' },
           this.renderChips('type', cats.map(([v, t]) => ({ v, t })), 'feedCats'),
-          this.renderChips('from', sources.map(([v, t]) => ({ v, t })), 'feedSources'),
+          offline ? null : this.renderChips('from', sources.map(([v, t]) => ({ v, t })), 'feedSources'),
           React.createElement('div', { className: 'slrow', style: { marginBottom: 0 } },
             React.createElement('input', {
               type: 'text',
@@ -2958,10 +3141,12 @@ class Dashboard extends React.Component {
             })
             : React.createElement('div', { className: 'empty' },
               feedAll.length
-                ? (localOnly
+                ? (localOnly && !offline
                   ? 'only local events are shown — enable Peers, Groups, or All on from to expand'
                   : 'nothing matches these filters — click All on type/from, or clear keywords')
-                : 'nothing local yet — play to collect Game.log events, or expand from to Peers / Groups')
+                : (offline
+                ? 'nothing local yet — play to collect Game.log events'
+                : 'nothing local yet — play to collect Game.log events, or expand from to Peers / Groups'))
         )
       )
     );
@@ -2970,6 +3155,14 @@ class Dashboard extends React.Component {
   renderHomeView (m) {
     const view = this.state.homeView;
     if (!view) return null;
+    if (view === 'features') return this.renderHomeFeatures();
+    if (view === 'feed') return this.renderLiveFeed();
+    if (view === 'overview' && m) {
+      return React.createElement('section', { className: 'panel full' },
+        React.createElement('h2', null, 'Overview ',
+          React.createElement('span', { className: 'sub' }, '— cumulative history, in the current filters')),
+        this.renderHomeKpis(m, false));
+    }
     if (view === 'charts' && m) {
       return React.createElement(React.Fragment, null,
         React.createElement('section', { className: 'panel' },
@@ -3001,7 +3194,7 @@ class Dashboard extends React.Component {
             includeHotspots: true,
             showList: true,
             emptyList: 'no QT hops in the filtered period',
-            height: 320,
+            height: 280,
             onSelect: (pt) => {
               const token = pt && (pt.slug || pt.token || pt.name);
               if (token && typeof window !== 'undefined') {
@@ -3015,14 +3208,121 @@ class Dashboard extends React.Component {
     if (view === 'pilots' && m) return this.renderHomePilots(m);
     if (view === 'tree' && m && this.state.advancedMode) return this.renderHomeTree(m);
     if (view === 'rules' && this.state.advancedMode) return this.renderRulesPanel();
-    return null;
+    return React.createElement('div', { className: 'empty' }, view === 'rules' ? 'no parser rules loaded' : this.homeHistoryText());
   }
 
+  /** Why there is no activity history to show yet. */
+  homeHistoryText () {
+    const sync = this.state.historySync;
+    if (sync && sync.status === 'running') return `Indexing ${sync.fileIndex || 0}/${sync.files || 0} logs…`;
+    return this.state.azLoading
+      ? 'loading cumulative activity…'
+      : 'no activity history yet — open the logs cog to import, or start the game';
+  }
+
+  /** KPI tiles: a one-row strip of buttons on Home, full tiles in the Overview. */
+  renderHomeKpis (m, strip) {
+    if (!strip) {
+      return React.createElement('div', { className: 'kpis' },
+        m.kpis.map((k) => React.createElement('div', { className: 'mc', key: k[0] },
+          React.createElement('div', { className: 'l' }, k[0]),
+          React.createElement('div', { className: 'v' }, k[1]),
+          k[2]
+        )));
+    }
+    return React.createElement('div', { className: 'kpis home-kpis' },
+      m.kpis.map((k) => React.createElement('button', {
+        type: 'button',
+        className: 'mc',
+        key: k[0],
+        title: 'Open details',
+        onClick: () => this.setState({ homeView: HOME_KPI_VIEW[k[0]] || 'overview', homeFiltersOpen: false })
+      },
+      React.createElement('span', { className: 'l' }, k[0]),
+      ' ',
+      React.createElement('span', { className: 'v' }, k[1]))));
+  }
+
+  /** Feature shortcuts with descriptions. */
+  renderHomeFeatures () {
+    const sess = (this.state.counts && this.state.counts.session) || {};
+    const cards = [
+      ['documents', '📁 Files', 'This node\'s file catalog — create, publish, and chat attachments. Not hub.fabric.pub.',
+        'advanced mode · settings.documents.enable'],
+      ['groups', '👥 Groups', 'Create a squad, Share a join invite, and accept requests from Notifications. Local tags stay on this node.',
+        'pages at /groups/:id · ⚙️ → Import invite to join'],
+      ['contacts', '👤 Contacts', 'Group members and peers in one list — set a standing from −10 to +10 and keep notes you can share.',
+        'standings stay private · notes shared when you choose'],
+      ['calendar', '📅 Calendar', 'Plan ops with your groups: roles with slots, standby, and answers. Reminds you 15 minutes before.',
+        'personal events stay on this device · Discord events shown'],
+      ['map', '🗺️ Map', 'Browse the wiki star map, see current threats, and keep bookmarks, contact reports, and notes on places.',
+        'Stanton / Pyro / Nyx · intel stays private until you share it'],
+      ['missions', '⭐ Missions', 'Post contracts with Bitcoin rewards — submit completion, authorities approve with Schnorr signatures, coins unlock.',
+        'k-of-n approval · escrowed sats'],
+      ['fleet', '🚀 Fleets', 'Import Starjump / FleetViewer JSON, browse your ships, share to peers, groups, or public.',
+        'personal roster · Fabric FleetShare'],
+      ['chat', '💬 Chat', isAndroidCompanion()
+        ? 'Fabric and group channels on this device’s node.'
+        : 'Flattened channels — Fabric, Discord, or both (the bot relays as itself). Attach files from this node\'s catalog.',
+        'ChatMessage · signed · synced via your peers'],
+      ['wallet', '₿ Wallet', 'Your personal balance, receive address, sending, and history. Also opens from your identity menu.',
+        'group vaults: Groups → Treasuries · rewards: Missions → Escrows'],
+      ['network', '🌐 Network', 'The peers this computer connects to, what each one may see, and how others reach you.',
+        'Settings → Network'],
+      ['library', '📸 Library', 'Periodic reduced-size snapshots of your play sessions — browsable history, ready for image analysis.',
+        'opt-in · configurable interval · auto-purge']
+    ].filter(([tab]) => !this.tabHiddenOffline(tab) && featureEnabled(tab) &&
+      androidDashboardTabVisible(tab) &&
+      (tab !== 'wallet' || this.walletVisible()) &&
+      (tab !== 'documents' || this.documentsVisible()));
+
+    return React.createElement('section', { className: 'panel full' },
+      React.createElement('h2', null, 'Features ',
+        React.createElement('span', { className: 'sub' }, this.state.offlineMode
+          ? '— Map, Missions, Fleets'
+          : (isAndroidCompanion()
+            ? '— Map, Groups, Missions, Fleets, Chat, Network'
+            : '— jump to Map, Documents, Groups, Missions, Fleets, Chat, Wallet, Network'))
+      ),
+      React.createElement('div', { className: 'home-grid' },
+        cards.map(([tab, title, desc, stat]) => React.createElement('button', {
+          key: tab,
+          type: 'button',
+          className: 'home-card',
+          title: `${desc} ${stat}`,
+          onClick: () => this.showTab(tab)
+        },
+        React.createElement('div', { className: 'hc-title' }, title),
+        React.createElement('div', { className: 'hc-desc' }, desc),
+        React.createElement('div', { className: 'hc-stat' }, stat)
+        ))
+      )
+    );
+  }
+
+  /**
+   * Home: the live cockpit fills the window. Activity views, filters, and the
+   * feature list open over it from the toolbar, so the page never scrolls.
+   */
   renderHome () {
-    const c = this.state.counts;
-    const sess = c.session || {};
+    // Android has no Game.log or telemetry: Home is the feature list.
+    if (!androidSurface('heatmap')) {
+      return React.createElement('main', null,
+        React.createElement('section', { className: 'panel full', style: { minHeight: 0 } },
+          React.createElement('h2', null,
+            React.createElement('span', { className: 'home-title' },
+              '🛰️ GoonCitizen ',
+              React.createElement('span', { className: 'sub' }, '— ' + (this.state.offlineMode
+                ? 'cumulative history on this machine'
+                : 'this device’s node (groups, chat, missions, peers)'))))),
+        this.renderHomeFeatures(),
+        this.renderLiveFeed());
+    }
+
     const m = this.buildAnalyzeModel();
     const view = this.state.homeView;
+    const filtersOpen = !!(this.state.homeFiltersOpen && m);
+    const sync = this.state.historySync;
 
     const onAzClick = (e) => {
       const t = e.target.closest('[data-oc],[data-ty],[data-fac]');
@@ -3032,202 +3332,79 @@ class Dashboard extends React.Component {
       else if (t.dataset.fac) this.tog('azFactions', t.dataset.fac);
     };
 
-    const cards = [
-      ['documents', '📁 Files', 'This node\'s file catalog — create, publish, and chat attachments. Not hub.fabric.pub.',
-        'advanced mode · settings.documents.enable'],
-      ['groups', '👥 Groups', 'Create a squad, Share a join invite, and accept requests from Notifications. Local tags stay on this node.',
-        'pages at /groups/:id · ⚙️ → Import invite to join'],
-      ['map', '🗺️ Map', 'Browse the wiki star map, open a landing zone, and see who this node has recorded there.',
-        'Stanton / Pyro / Nyx · local player reports'],
-      ['missions', '⭐ Missions', 'Post contracts with Bitcoin rewards — submit completion, authorities approve with Schnorr signatures, coins unlock.',
-        'k-of-n approval · escrowed sats'],
-      ['fleet', '🚀 Fleets', 'Import Starjump / FleetViewer JSON, browse your ships, share to peers, groups, or public.',
-        'personal roster · Fabric FleetShare'],
-      ['chat', '💬 Chat', isAndroidCompanion()
-        ? 'Fabric and group channels on this device’s node.'
-        : 'Flattened channels — Fabric, Discord, or both (the bot relays as itself). Attach files from this node\'s catalog.',
-        'ChatMessage · signed · synced via your peers'],
-      ['wallet', '₿ Wallet', 'Personal Hub-backed balance / receive / send / history, plus group Taproot and mission escrows.',
-        'identity xpub watch · Hub faucet send · group multisig'],
-      ['network', '🌐 Network', isAndroidCompanion()
-        ? 'Feed of chat, missions, and peer shares, plus Fabric peer management.'
-        : 'Your live Game.log first — expand the feed to peer shares and group traffic, plus Fabric peer management.',
-        isAndroidCompanion()
-          ? 'Feed + Peers'
-          : `${sess.missions || 0} missions · ${sess.deaths || 0} deaths this session · Feed + Peers`],
-      ['library', '📸 Library', 'Periodic reduced-size snapshots of your play sessions — browsable history, ready for image analysis.',
-        'opt-in · configurable interval · auto-purge']
-    ].filter(([tab]) => !this.tabHiddenOffline(tab) && featureEnabled(tab) &&
-      androidDashboardTabVisible(tab) &&
-      (tab !== 'wallet' || this.walletVisible()) &&
-      (tab !== 'documents' || this.documentsVisible()));
-
     const activeFilters = m && m.af && m.af.length
       ? m.af.length + ' filter' + (m.af.length === 1 ? '' : 's') + ' active'
       : null;
 
-    return React.createElement('main', { onClick: onAzClick },
-      React.createElement('section', { className: 'panel full' },
-        React.createElement('h2', null,
-          React.createElement('span', { className: 'home-title' },
-            '🛰️ GoonCitizen ',
-            React.createElement('span', { className: 'sub' },
-              '— ' + (this.state.offlineMode
-                ? 'cumulative history on this machine'
-                : (androidSurface('heatmap')
-                  ? 'cumulative history on this node (your Game.log + shared peer intel)'
-                  : 'this device’s node (groups, chat, missions, peers)')))
-          ),
-          androidSurface('heatmap')
-            ? React.createElement('span', { className: 'home-tools' },
-              this.renderHomeLogScopeButtons('btn'),
-              React.createElement('button', {
-                type: 'button',
-                className: 'btn' + (this.state.homeFiltersOpen ? ' on' : ''),
-                onClick: () => this.toggleHomeFilters()
-              }, activeFilters || 'Filters'),
-              this.renderHomeShareButton(),
-              (this.state.historySync && this.state.historySync.status === 'running')
-                ? React.createElement('span', { className: 'sub' },
-                  `Indexing ${this.state.historySync.fileIndex || 0}/${this.state.historySync.files || 0} logs…`)
-                : null,
-              React.createElement('button', {
-                type: 'button',
-                className: 'gear home-logs-gear' + (this.state.showMyLogs ? ' on' : ''),
-                title: 'Log files and import',
-                'aria-label': 'Log files and import',
-                onClick: () => this.openMyLogs()
-              }, '⚙️')
-            )
-            : null
-        ),
-        androidSurface('heatmap') && this.state.homeFiltersOpen && m ? this.renderHomeFilters(m) : null,
-        androidSurface('heatmap')
-          ? React.createElement('div', { className: 'home-views' },
-          this.homeViewList().map(([key, label]) => React.createElement('button', {
-            key,
-            type: 'button',
-            className: 'tab ' + (view === key ? 'on' : ''),
-            onClick: () => this.setHomeView(key)
-          }, label))
-        )
-          : null,
-        androidSurface('heatmap')
-          ? (m
-            ? React.createElement('div', { className: 'kpis' },
-              m.kpis.map((k) => React.createElement('div', { className: 'mc', key: k[0] },
-                React.createElement('div', { className: 'l' }, k[0]),
-                React.createElement('div', { className: 'v' }, k[1]),
-                k[2]
-              ))
-            )
-            : React.createElement('div', { className: 'empty' },
-              (this.state.historySync && this.state.historySync.status === 'running')
-                ? `indexing logs (${this.state.historySync.fileIndex || 0}/${this.state.historySync.files || 0})…`
-                : (this.state.azLoading ? 'loading cumulative activity…' : 'no activity history yet — open the logs cog to import, or start the game')))
-          : null
-      ),
-      androidSurface('heatmap') ? this.renderHomeView(m) : null,
-      !view
-        ? React.createElement('section', { className: 'panel full' },
-          React.createElement('h2', null, 'Features ',
-            React.createElement('span', { className: 'sub' }, this.state.offlineMode
-              ? '— Map, Missions, Fleets'
-              : (isAndroidCompanion()
-                ? '— Map, Groups, Missions, Fleets, Chat, Network'
-                : '— jump to Map, Documents, Groups, Missions, Fleets, Chat, Wallet, Network'))
-          ),
-          React.createElement('div', { className: 'home-grid' },
-            cards.map(([tab, title, desc, stat]) => React.createElement('button', {
-              key: tab,
-              type: 'button',
-              className: 'home-card',
-              onClick: () => this.showTab(tab)
-            },
-            React.createElement('div', { className: 'hc-title' }, title),
-            React.createElement('div', { className: 'hc-desc' }, desc),
-            React.createElement('div', { className: 'hc-stat' }, stat)
-            ))
-          )
-        )
-        : null
-    );
-  }
-
-  renderNetwork () {
-    const view = this.state.networkView || 'feed';
-    const views = this.networkViewList();
-    const hint = view === 'settings'
-      ? 'Advertise host, peering, log share, encoding, LAN bind'
-      : (view === 'feed'
-        ? (androidSurface('corpus')
-          ? 'Live Game.log + peer event stream'
-          : 'Chat, missions, and peer event stream')
-        : (view === 'peers'
-          ? (androidSurface('hubObserve')
-            ? 'Fabric hubs, connections, and log sharing'
-            : 'Fabric peer connections')
-          : 'AMP wire Message log'));
-    return React.createElement(React.Fragment, null,
-      React.createElement('div', { className: 'network-nav' },
-        views.map(([key, label]) => React.createElement('button', {
-          key,
-          type: 'button',
-          className: 'tab ' + (view === key ? 'on' : ''),
-          onClick: () => this.setNetworkView(key)
-        }, label)),
-        React.createElement('span', { className: 'hint' }, hint),
+    return React.createElement('main', {
+      className: 'home-main',
+      onClick: onAzClick,
+      onKeyDown: (e) => {
+        if (e.key === 'Escape' && (view || filtersOpen)) this.closeHomeOverlays();
+      }
+    },
+    React.createElement('div', { className: 'home-bar' },
+      React.createElement('div', {
+        className: 'home-views',
+        title: this.state.offlineMode
+          ? 'cumulative history on this machine'
+          : 'cumulative history on this node (your Game.log + shared peer intel)'
+      },
+      this.homeViewList().map(([key, label]) => React.createElement('button', {
+        key,
+        type: 'button',
+        className: 'tab ' + (view === key ? 'on' : ''),
+        'aria-expanded': view === key ? 'true' : 'false',
+        onClick: () => this.setHomeView(key)
+      }, label))),
+      React.createElement('div', { className: 'home-tools' },
+        this.renderHomeLogScopeButtons('btn'),
         React.createElement('button', {
           type: 'button',
-          className: 'gear' + (view === 'settings' ? ' on' : ''),
-          title: 'Network settings',
-          'aria-label': 'Network settings',
-          'aria-pressed': view === 'settings',
-          onClick: () => this.setNetworkView(view === 'settings' ? 'feed' : 'settings')
+          className: 'btn' + (filtersOpen ? ' on' : ''),
+          'aria-expanded': filtersOpen ? 'true' : 'false',
+          onClick: () => this.toggleHomeFilters()
+        }, activeFilters || 'Filters'),
+        this.renderHomeShareButton(),
+        React.createElement('button', {
+          type: 'button',
+          className: 'gear home-logs-gear' + (this.state.showMyLogs ? ' on' : ''),
+          title: 'Log files and import',
+          'aria-label': 'Log files and import',
+          onClick: () => this.openMyLogs()
         }, '⚙️')
-      ),
-      view === 'settings'
-        ? React.createElement(Settings, {
-          embedded: true,
-          variant: 'network',
-          onOfflineModeChange: (on) => this.applyOfflineMode(on),
-          onClose: () => this.setNetworkView('feed'),
-          onOpenNetwork: (next) => this.setNetworkView(next || 'peers'),
-          onOpenIdentity: (section) => {
-            if (this.preferAccountPages()) this.openAccount(section || 'keys');
-            else this.setState({ showIdentity: true });
-          },
-          onPrimaryGroupTheme: (hex) => this.applyPrimaryGroupTheme(hex),
-          advancedMode: this.state.advancedMode,
-          onAdvancedModeChange: (on) => {
-            writeAdvancedMode(on);
-            this.setState((s) => {
-              const next = { advancedMode: on };
-              if (!on && ADVANCED_TABS.has(s.tab)) {
-                next.tab = 'home';
-                try { if (window.location.hash) history.replaceState(null, '', window.location.pathname + window.location.search); } catch (_) { /* ignore */ }
-              }
-              if (!on && (s.homeView === 'tree' || s.homeView === 'rules')) {
-                next.homeView = null;
-              }
-              if (!on && s.tab === 'network' && s.networkView === 'messages') {
-                next.networkView = 'feed';
-                try {
-                  history.replaceState(null, '', window.location.pathname + window.location.search + '#network');
-                } catch (_) { /* ignore */ }
-              }
-              return next;
-            });
-          }
-        })
-        : (view === 'peers'
-          ? React.createElement(Peers, {
-            analytics: this.state.analytics
-          })
-          : (view === 'messages' && this.state.advancedMode
-            ? React.createElement(FabricMessages, null)
-            : this.renderLive()))
-    );
+      )
+    ),
+    m
+      ? this.renderHomeKpis(m, true)
+      : React.createElement('div', { className: 'home-history sub' }, this.homeHistoryText()),
+    m && sync && sync.status === 'running'
+      ? React.createElement('div', { className: 'home-history sub' },
+        `Indexing ${sync.fileIndex || 0}/${sync.files || 0} logs…`)
+      : null,
+    React.createElement('div', { className: 'home-stage' },
+      React.createElement(Cockpit, {
+        onSetup: () => this.setState({ showSettings: true, settingsSection: 'game' })
+      }, view === 'feed' ? null : this.renderLiveFeed()),
+      view
+        ? React.createElement('div', { className: 'home-sheet ' + view, role: 'region', 'aria-label': 'Home details' },
+          React.createElement('button', {
+            type: 'button',
+            className: 'btn home-sheet-close',
+            onClick: () => this.closeHomeOverlays()
+          }, 'Close'),
+          this.renderHomeView(m))
+        : null,
+      filtersOpen
+        ? React.createElement('div', { className: 'home-popover', role: 'region', 'aria-label': 'Filters' },
+          React.createElement('button', {
+            type: 'button',
+            className: 'btn home-sheet-close',
+            onClick: () => this.toggleHomeFilters()
+          }, 'Close'),
+          this.renderHomeFilters(m))
+        : null
+    ));
   }
 
   renderTab () {
@@ -3237,18 +3414,13 @@ class Dashboard extends React.Component {
     }
     const visitor = this.isPublicVisitor();
     const sessionTabs = new Set([
-      'home', 'live', 'network', 'peers', 'messages', 'missions', 'wallet', 'documents',
+      'home', 'missions', 'wallet', 'treasuries', 'documents', 'ships', 'components',
       'library', 'fleet', 'chat', 'groups', 'notifications', 'keys', 'signers', 'security', 'privacy'
     ]);
     if (visitor && sessionTabs.has(this.state.tab) && this.state.tab !== 'map') {
       return this.renderSignInPrompt();
     }
     switch (this.state.tab) {
-      case 'network':
-      case 'live':
-      case 'peers':
-      case 'messages':
-        return this.renderNetwork();
       case 'missions': return React.createElement(Missions, {
         offlineMode: this.state.offlineMode === true,
         identityPubkey: this.state.identityPubkey,
@@ -3258,10 +3430,15 @@ class Dashboard extends React.Component {
         ? React.createElement(Wallet, {
           identityPubkey: this.state.identityPubkey,
           identityLocked: !!this.state.identityLocked,
-          pubkey: this.state.identityPubkey,
+          network: this.state.bitcoinNetwork,
           bitcoinEnable: this.state.bitcoinEnable !== false
         })
         : this.renderHome();
+      case 'ships':
+      case 'components': return React.createElement(Knowledge, { key: this.state.tab, collection: this.state.tab });
+      case 'treasuries': return this.renderGroupViews(React.createElement(Treasuries, {
+        bitcoinEnable: this.state.bitcoinEnable !== false
+      }));
       case 'documents': return this.documentsVisible()
         ? React.createElement(DocumentExchange, {
           documentsEnable: this.state.documentsEnable === true
@@ -3270,14 +3447,14 @@ class Dashboard extends React.Component {
       case 'library': return androidDashboardTabVisible('library') && featureEnabled('library')
         ? React.createElement(Library, null)
         : this.renderHome();
-      case 'fleet': return React.createElement(Fleet, {
+      case 'fleet': return this.renderGroupViews(React.createElement(Fleet, {
         offlineMode: this.state.offlineMode === true,
         identityPubkey: this.state.identityPubkey,
         onOpenIdentity: () => {
           if (this.preferAccountPages()) this.openAccount('keys');
           else this.setState({ showIdentity: true });
         }
-      });
+      }));
       case 'chat': return React.createElement(Chat, {
         // Social "me" + profile links follow the mesh publisher (chat author),
         // not a separate unlocked wallet chip when FABRIC_XPRV is set.
@@ -3287,15 +3464,19 @@ class Dashboard extends React.Component {
         documentsDefaultPriceSats: (this.state.documentsRuntime &&
           this.state.documentsRuntime.defaultPriceSats) || 716
       });
-      case 'groups': return React.createElement(Groups, {
+      case 'groups': return this.renderGroupViews(React.createElement(Groups, {
         identityPubkey: this.state.identityPubkey,
         nickname: this.state.nickname,
         advancedMode: this.state.advancedMode,
         bitcoinEnable: this.state.bitcoinEnable === true,
         onPrimaryGroupTheme: (hex) => this.applyPrimaryGroupTheme(hex),
         onRequestImport: () => this.setState({ showFabricImport: true })
+      }));
+      case 'map': return React.createElement(MapPage, {
+        intel: !(this.isStaticClient() || this.isPublicVisitor())
       });
-      case 'map': return React.createElement(MapPage, null);
+      case 'calendar': return React.createElement(Calendar, { key: 'calendar' });
+      case 'contacts': return React.createElement(Contacts, { key: 'contacts', offlineMode: this.state.offlineMode === true });
       case 'notifications': return React.createElement(Notifications, {
         onPendingCount: (n) => {
           if (n !== this.state.notifyPending) this.setState({ notifyPending: n });
@@ -3324,6 +3505,8 @@ class Dashboard extends React.Component {
   render () {
     const c = this.headerCounts();
     const sess = (this.state.counts && this.state.counts.session) || {};
+    const inReference = KNOWLEDGE_TABS.has(this.state.tab);
+    const inGroups = inReference || GROUP_VIEWS.some(([key]) => key === this.state.tab);
     const scopeMine = this.state.azLogScope === 'mine';
 
     return React.createElement(React.Fragment, null,
@@ -3387,14 +3570,18 @@ class Dashboard extends React.Component {
         : React.createElement(TelemetryPrompt, {
           onSetup: () => this.setState({ showSettings: true, settingsSection: 'game' })
         }),
-      this.state.showSettings
+      this.state.showSettings && !this.isStaticClient() && !this.isPublicVisitor()
         ? React.createElement(Settings, {
+          // A link can point at another section while Settings is open.
+          key: `${this.state.settingsSection}/${this.state.networkView}`,
           section: this.state.settingsSection || undefined,
+          networkView: this.state.networkView,
+          analytics: this.state.analytics,
           onOfflineModeChange: (on) => this.applyOfflineMode(on),
-          onClose: () => this.setState({ showSettings: false, settingsSection: null }),
+          onClose: () => this.setState({ showSettings: false, settingsSection: null, networkView: 'settings' }),
           onRunSetup: () => this.setState({ showSettings: false, settingsSection: null, showNodeSetup: true }),
           onOpenIdentity: (section) => {
-            this.setState({ showSettings: false });
+            this.setState({ showSettings: false, settingsSection: null, networkView: 'settings' });
             if (this.preferAccountPages()) this.openAccount(section || 'keys');
             else this.setState({ showIdentity: true });
           },
@@ -3409,15 +3596,9 @@ class Dashboard extends React.Component {
                 next.tab = 'home';
                 try { if (window.location.hash) history.replaceState(null, '', window.location.pathname + window.location.search); } catch (_) { /* ignore */ }
               }
-              // Drop advanced-only Home / Network views when leaving advanced mode.
+              // Drop advanced-only Home views when leaving advanced mode.
               if (!on && (s.homeView === 'tree' || s.homeView === 'rules')) {
                 next.homeView = null;
-              }
-              if (!on && s.tab === 'network' && s.networkView === 'messages') {
-                next.networkView = 'feed';
-                try {
-                  history.replaceState(null, '', window.location.pathname + window.location.search + '#network');
-                } catch (_) { /* ignore */ }
               }
               return next;
             });
@@ -3499,7 +3680,7 @@ class Dashboard extends React.Component {
                 React.createElement('button', {
                   className: 'pill idchip ' +
                     (this.state.identityPubkey ? 'on' : 'off') +
-                    (this.state.showIdFlyout ? ' open' : ''),
+                    (this.state.showIdFlyout || this.state.tab === 'wallet' ? ' open' : ''),
                   title: this.state.identityPubkey
                     ? ((this.state.nickname ? this.state.nickname + ' · ' : '') +
                       (this.state.presenceStatusText ? this.state.presenceStatusText + ' · ' : '') +
@@ -3519,6 +3700,7 @@ class Dashboard extends React.Component {
                       this.openAccount('keys');
                       return;
                     }
+                    if (!this.state.showIdFlyout) this.loadWalletBalance();
                     this.setState((s) => ({ showIdFlyout: !s.showIdFlyout }));
                   }
                 },
@@ -3561,15 +3743,16 @@ class Dashboard extends React.Component {
         React.createElement('div', { className: 'header-nav' },
           React.createElement('div', { className: 'row tabs' },
             TABS.filter(([key]) => !this.tabHiddenOffline(key) &&
+              (key !== 'fleet' || this.tabHiddenOffline('groups')) &&
               (this.state.advancedMode || !ADVANCED_TABS.has(key)) &&
-              (key !== 'wallet' || this.walletVisible()) &&
+              !OFF_MENU_TABS.has(key) &&
               (key !== 'documents' || this.documentsVisible()) &&
               androidDashboardTabVisible(key) &&
               (!(this.isStaticClient() || this.isPublicVisitor()) || key === 'map' || key === 'home')).map(([key, label]) => React.createElement('button', {
               key,
               type: 'button',
-              className: 'tab ' + (this.state.tab === key ? 'on' : ''),
-              onClick: () => this.showTab(key)
+              className: 'tab ' + (this.state.tab === key || (key === 'groups' && inGroups) || (key === 'fleet' && inReference) ? 'on' : ''),
+              onClick: () => (key === 'groups' && inGroups ? this.showGroupView(key) : this.showTab(key))
             },
             label,
             (key === 'chat' && this.state.chatUnread)
@@ -3635,7 +3818,7 @@ Dashboard.TITLE = TITLE;
 Dashboard.CHROME_CSS = CHROME_CSS;
 Dashboard.CSS = CSS + '\n' + (PassportSignIn.CSS || '') + '\n' + (LogBrowser.CSS || '') + '\n' +
   (AppSearch.CSS || '') + '\n' + (Account.CSS || '') + '\n' + (DataSyncStatus.CSS || '') + '\n' +
-  (LinkedSigners.CSS || '') + '\n' + (Settings.CSS || '') + '\n' + (ActiveVoicePanel.CSS || '') + '\n' + CHROME_CSS;
+  (LinkedSigners.CSS || '') + '\n' + (Settings.CSS || '') + '\n' + (ActiveVoicePanel.CSS || '') + '\n' + (Cockpit.CSS || '') + '\n' + CHROME_CSS;
 Dashboard.resolveHash = resolveHash;
 
 module.exports = Dashboard;

@@ -67,8 +67,9 @@ describe('Offline Mode UI', () => {
     const online = tabLabels(dash);
     assert.ok(online.includes('Chat'));
     assert.ok(online.includes('Groups'));
-    assert.ok(online.includes('Network'));
-    assert.ok(online.includes('Wallet'));
+    assert.ok(!online.includes('Fleets'), 'Fleets is inside Groups');
+    assert.ok(!online.includes('Network'), 'Network is in Settings');
+    assert.ok(!online.includes('Wallet'), 'Wallet opens from the identity flyout');
     assert.ok(online.includes('Files'));
     assert.equal(findType(dash.render(), GlobalChatDock).length, 1);
 

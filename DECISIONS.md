@@ -8,6 +8,43 @@ What runs: [`AGENTS.md`](AGENTS.md) §3–§4. D-002 removed a heavyweight *tran
 
 ---
 
+## D-026 — Members hand each other the chat they missed
+**Date:** 2026-12-29 · **Status:** Proposed
+
+**Decision:** On connecting, and every 15 minutes, a node publishes a
+`ChatSyncRequest` per group naming the messages it has (hash prefixes). A member
+with others answers with `ChatSyncReply`: the authors' own signed frames from the
+group journal, sealed to the one who asked. Direct messages work the same way
+under the GoonCitizen contract, answered by their author only. Thirty days back
+by itself; scrolling back in Chat asks for older ones a page at a time, with a
+`before` time in the request. A member gets messages from after they joined. The public channel is not kept.
+
+**Why:** no server has to store anyone's chat, a member cannot alter or invent
+another's words, and nodes on the way cannot read the replies.
+
+**Cost:** somebody who has the messages must be online. An always-on node that is
+a member of the group closes that gap. Whoever asks shows that they came online.
+
+---
+
+## D-025 — Group voice call setup travels over the group contract
+**Date:** 2026-12-29 · **Status:** Proposed
+
+**Decision:** SDP/ICE goes as `GroupVoiceSignal` on the group's Fabric contract,
+sealed to one player (the participant seal of group chat) and signed by the
+sender's node. Group voice no longer calls the Hub. Audio is still direct WebRTC.
+
+**Why:** `hub.fabric.pub` delivers signals only between registered WebSockets, and
+refuses to register one without a token the app does not have, so no call could
+be set up. The
+group contract already carries who is in a room, checks membership, and signs.
+Relaying nodes, and the Hub, no longer see players' addresses.
+
+**Cost:** a call needs a Fabric path between the players. Frames are flooded, so
+addresses are bundled: about one message each way per call.
+
+---
+
 ## D-024 — First-launch node operator setup, inherited from Hub
 **Date:** 2026-12-20 · **Status:** Proposed (staged, not committed; owner decides)
 

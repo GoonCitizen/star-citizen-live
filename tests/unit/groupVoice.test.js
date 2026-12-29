@@ -109,4 +109,52 @@ describe('groupVoice presence', () => {
       { webrtcPeerId: 'gv-a', joinedAt: 1 }
     ), false);
   });
+
+  describe('a room over time', () => {
+    const [ada, ben] = ['a', 'b'].map((c) => '02' + c.repeat(64));
+    const group = { id: 'g', members: [ada, ben] };
+    const join = (rooms, pubkey, joinedAt, id, now) => groupVoice.applyJoin(rooms, {
+      groupId: 'g', group, pubkey, joinedAt, webrtcPeerId: id, now
+    });
+    const names = (rooms) => groupVoice.listMembers(rooms.rooms.g).map((m) => m.webrtcPeerId);
+
+    it('forgets who went quiet, and keeps who announces', (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: 1e6 });
+      const rooms = groupVoice.emptyRooms();
+      join(rooms, ada, 1, 'gv-ada');
+      join(rooms, ben, 2, 'gv-ben');
+      t.mock.timers.tick(20000);
+      join(rooms, ada, 1, 'gv-ada');
+      t.mock.timers.tick(20000);
+      assert.deepEqual(names(rooms), ['gv-ada']);
+    });
+
+    it('ignores news about a stay that has been replaced', () => {
+      const rooms = groupVoice.emptyRooms();
+      join(rooms, ada, 5, 'gv-new');
+      assert.equal(join(rooms, ada, 1, 'gv-old').ok, false);
+      groupVoice.applyLeave(rooms, { groupId: 'g', pubkey: ada, webrtcPeerId: 'gv-old' });
+      assert.deepEqual(names(rooms), ['gv-new']);
+    });
+
+    it('keeps the light on between repeats, and lets it go out if they stop', (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: 1e6 });
+      const rooms = groupVoice.emptyRooms();
+      join(rooms, ada, 1, 'gv-ada');
+      groupVoice.applySpeaking(rooms, { groupId: 'g', pubkey: ada, speaking: true });
+      const lit = () => groupVoice.listMembers(rooms.rooms.g)[0].speaking;
+      t.mock.timers.tick(groupVoice.SPEAKING_REPEAT_MS * 2);
+      assert.equal(lit(), true);
+      t.mock.timers.tick(groupVoice.SPEAKING_TTL_MS);
+      assert.equal(lit(), false);
+    });
+
+    it('reads relay servers from the environment only', () => {
+      assert.deepEqual(groupVoice.relayServers({}), []);
+      assert.deepEqual(groupVoice.relayServers({ FABRIC_VOICE_TURN_URLS: 'https://x', FABRIC_VOICE_TURN_USERNAME: 'u' }), []);
+      assert.deepEqual(groupVoice.relayServers({
+        FABRIC_VOICE_TURN_URLS: 'turn:a.test:3478, turns:a.test:5349', FABRIC_VOICE_TURN_USERNAME: 'u', FABRIC_VOICE_TURN_CREDENTIAL: 'c'
+      }), [{ urls: ['turn:a.test:3478', 'turns:a.test:5349'], username: 'u', credential: 'c' }]);
+    });
+  });
 });

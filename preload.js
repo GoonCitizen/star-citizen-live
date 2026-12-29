@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setOpenAtLogin: (enabled) => ipcRenderer.invoke('set-open-at-login', enabled),
   setGroupOverlay: (enabled) => ipcRenderer.invoke('set-group-overlay', enabled),
   getGroupOverlay: () => ipcRenderer.invoke('get-group-overlay'),
+  /** Open a dashboard card in its own window (`services/PopOutCards.js`). */
+  cards: {
+    popOut: (card) => ipcRenderer.invoke('card:open', card || {})
+  },
   identity: {
     get: () => ipcRenderer.invoke('identity:get'),
     create: (password, opts) => ipcRenderer.invoke('identity:create', Object.assign({}, opts || {}, { password })),

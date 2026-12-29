@@ -159,8 +159,14 @@ const APP_RELAY_TYPES = new Set([
   CONTRACT_BODY_TYPES.DeviceDataShare || 'DeviceDataShare',
   CONTRACT_BODY_TYPES.GroupVoiceJoin || 'GroupVoiceJoin',
   CONTRACT_BODY_TYPES.GroupVoiceLeave || 'GroupVoiceLeave',
-  CONTRACT_BODY_TYPES.GroupVoiceSpeaking || 'GroupVoiceSpeaking'
+  CONTRACT_BODY_TYPES.GroupVoiceSpeaking || 'GroupVoiceSpeaking',
+  CONTRACT_BODY_TYPES.GroupVoiceSignal || 'GroupVoiceSignal',
+  CONTRACT_BODY_TYPES.ChatSyncRequest || 'ChatSyncRequest',
+  CONTRACT_BODY_TYPES.ChatSyncReply || 'ChatSyncReply'
 ]);
+
+/** How often dropped peers are looked for. */
+const REDIAL_MS = 20000;
 
 /** True when `appType` is a known GoonCitizen / Group contract body type. */
 const isKnownAppRelayType = peerHost.createIsKnownAppRelayType(APP_RELAY_TYPES);
@@ -270,6 +276,8 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
           handlers.onFleetShare(object, signer, meta);
         } else if (appType === PRESENCE_TYPE && typeof handlers.onPeerPresence === 'function') {
           handlers.onPeerPresence(object, signer, meta);
+        } else if (/^ChatSync/.test(appType || '') && typeof handlers.onChatSync === 'function') {
+          handlers.onChatSync(appType, object, signer, Object.assign({}, meta, { contract: null }));
         } else if (appType === 'DirectChat' && typeof handlers.onDirectChat === 'function') {
           handlers.onDirectChat(object, signer, meta);
         } else if (appType === CONTRACT_BODY_TYPES.GroupShare && typeof handlers.onGroupShare === 'function') {
@@ -362,6 +370,8 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
 
       if (groupVoice.isVoiceType(appType) && typeof handlers.onGroupVoice === 'function') {
         handlers.onGroupVoice(appType, object, signer, meta);
+      } else if (/^ChatSync/.test(appType || '') && typeof handlers.onChatSync === 'function') {
+        handlers.onChatSync(appType, object, signer, meta);
       } else if (appType === CONTRACT_BODY_TYPES.GroupChat && typeof handlers.onGroupChat === 'function') {
         handlers.onGroupChat(object, signer, meta);
       } else if ((appType === CONTRACT_BODY_TYPES.MessageReceipt || appType === 'MessageReceipt') &&
@@ -482,6 +492,7 @@ class FabricNetwork extends EventEmitter {
     /** Locally known group Federation contract ids. */
     /** @type {Set} */
     this._groupContractIds = new Set();
+    this._redials = new Map();
     this._slotFillTimer = null;
     this._lastPeeringOfferAt = 0;
     this._outboundMessageTip = null;
@@ -558,18 +569,43 @@ class FabricNetwork extends EventEmitter {
           this.emit('warning', `connect ${addr}: ${(e && e.message) || e}`);
         }
       }
-      // Re-dial network hubs that dropped (star gossip depends on them).
-      for (const addr of list) {
-        if (!isNetworkHubAddress(addr)) continue;
-        const connected = Object.keys(this._peer.connections || {})
-          .some((id) => FabricNetwork.connectionMatchesAddress(id, addr));
-        if (connected) continue;
-        try {
-          this._peer._upsertPeerRegistry(addr, { address: addr });
-          this._peer._connect(addr);
-        } catch (e) {
-          this.emit('warning', `reconnect hub ${addr}: ${(e && e.message) || e}`);
-        }
+      this.redialPeers({ now: true });
+    }
+  }
+
+  /** Is this configured peer connected, by its address or by the player behind it? */
+  _isPeerConnected (address) {
+    const ids = this._peer._addressToId || {};
+    const known = ids[address];
+    return Object.keys(this._peer.connections || {}).some((id) => (
+      FabricNetwork.connectionMatchesAddress(id, address) || (known && ids[id] === known)
+    ));
+  }
+
+  /**
+   * Dial configured peers whose connection dropped. Each failed try doubles the
+   * wait, up to two minutes; `now` tries the network hubs without waiting.
+   * @param {Object} [opts]
+   * @param {boolean} [opts.now]
+   */
+  redialPeers (opts = {}) {
+    const peer = this._peer;
+    if (!peer || typeof peer._connect !== 'function') return;
+    const time = Date.now();
+    for (const address of this.settings.peers || []) {
+      if (this._isPeerConnected(address)) {
+        this._redials.delete(address);
+        continue;
+      }
+      if (peer._outboundDialTargets && peer._outboundDialTargets.has(address)) continue;
+      const row = this._redials.get(address) || { tries: 0, at: 0 };
+      if (opts.now ? !isNetworkHubAddress(address) : time < row.at) continue;
+      this._redials.set(address, { tries: row.tries + 1, at: time + Math.min(120000, REDIAL_MS * 2 ** row.tries) });
+      try {
+        peer._upsertPeerRegistry(address, { address });
+        peer._connect(address);
+      } catch (e) {
+        this.emit('warning', `reconnect ${address}: ${(e && e.message) || e}`);
       }
     }
   }
@@ -962,6 +998,9 @@ class FabricNetwork extends EventEmitter {
         this.emit('groupVoice', { type, object, source, meta });
         this._forward('onGroupVoice', type, object, source, meta);
       },
+      onChatSync: (type, object, source, meta) => {
+        this._forward('onChatSync', type, object, source, meta);
+      },
       onMessageReceipt: (object, source, meta) => {
         this.emit('messageReceipt', { object, source, meta });
         this._forward('onMessageReceipt', object, source, meta);
@@ -1067,12 +1106,13 @@ class FabricNetwork extends EventEmitter {
     if (this._slotFillTimer) return;
     this._slotFillTimer = setInterval(() => {
       try {
+        this.redialPeers();
         this.fillPeerSlots();
         this.maybePublishPeeringOffer();
       } catch (e) {
         this.emit('warning', `slot fill: ${(e && e.message) || e}`);
       }
-    }, 20000);
+    }, REDIAL_MS);
     if (this._slotFillTimer.unref) this._slotFillTimer.unref();
   }
 
@@ -1735,15 +1775,25 @@ class FabricNetwork extends EventEmitter {
   }
 
   /**
-   * Ephemeral group voice presence (Join / Leave / Speaking). Not journaled.
+   * Ephemeral group voice: presence, and call setup sealed to one member. Not journaled.
    * @param {string} contractId
-   * @param {string} type GroupVoiceJoin | GroupVoiceLeave | GroupVoiceSpeaking
+   * @param {string} type GroupVoiceJoin | GroupVoiceLeave | GroupVoiceSpeaking | GroupVoiceSignal
    * @param {Object} payload
    */
   publishGroupVoice (contractId, type, payload) {
     const name = String(type || groupVoice.JOIN);
     if (!groupVoice.isVoiceType(name)) throw new Error('unknown group voice type');
     return this._publishContractMessage(contractId, name, Object.assign({ type: name, '@type': name }, payload || {}));
+  }
+
+  /**
+   * Chat catch-up request or reply. Not journaled.
+   * @param {string|null} contractId group contract; null: direct messages
+   * @param {string} type ChatSyncRequest | ChatSyncReply
+   * @param {Object} payload
+   */
+  publishChatSync (contractId, type, payload) {
+    return this._publishContractMessage(contractId || gooncitizenContractId(), type, Object.assign({ type, '@type': type }, payload));
   }
 
   /**

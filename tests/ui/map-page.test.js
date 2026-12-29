@@ -72,6 +72,7 @@ describe('Map tab', () => {
     dash.state.tab = 'home';
     dash.state.online = true;
     dash.state.status = 'ok';
+    dash.state.homeView = 'features';
     const home = textOf(dash.render());
     assert.match(home, /\bMap\b/);
     assert.match(home, /wiki star map/i);

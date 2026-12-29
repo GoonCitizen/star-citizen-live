@@ -149,19 +149,6 @@ describe('Settings overlay chrome', () => {
     const labels = findByClass(page.render(), 'st-nav-item').map((n) => textOf(n));
     assert.deepStrictEqual(labels, ['General', 'Game & overlay', 'About']);
   });
-
-  it('embedded network variant shows Fabric Network without overlay chrome', () => {
-    const page = new Settings({ embedded: true, variant: 'network', onClose () {} });
-    page.state.loading = false;
-    const text = textOf(page.render());
-    assert.match(text, /Fabric Network/);
-    assert.match(text, /Advertise host/);
-    assert.match(text, /Share logs to global/);
-    assert.match(text, /Allow LAN access/);
-    assert.match(text, /Open Peers/);
-    assert.doesNotMatch(text, /Privacy/);
-    assert.doesNotMatch(text, /Enable advanced mode/);
-  });
 });
 
 describe('Fabric messages empty chrome', () => {

@@ -2,13 +2,13 @@
 
 /**
  * Bottom-left active-voice chrome + Join voice control for group headers.
- * Media stays in the renderer; LiveRelay/Hub only coordinate.
+ * Media stays in the renderer; the node only coordinates.
  */
 
 const React = require('react');
 const groupVoiceClient = require('../functions/groupVoiceClient');
 const groupVoiceSettings = require('../functions/groupVoiceSettings');
-const { VoiceMesh } = require('../functions/groupVoiceRtc');
+const { VoiceMesh, ICE_SERVERS } = require('../functions/groupVoiceRtc');
 
 const CSS = `
   .avp{position:fixed;left:var(--chrome-inset,16px);bottom:var(--chrome-inset,16px);z-index:33;
@@ -46,6 +46,7 @@ const CSS = `
     opacity:1;visibility:visible}
   .avp-dots{display:flex;flex-wrap:wrap;gap:3px;padding:1px 4px 0;width:170px;min-height:6px;box-sizing:border-box}
   .avp-dot{width:6px;height:6px;border-radius:50%;background:var(--muted);flex:none}
+  .avp-dot.away{opacity:.4}
   .avp-dot.on{background:var(--good);box-shadow:0 0 0 2px rgba(63,185,80,.25)}
   .avp-err{position:absolute;left:0;bottom:calc(100% + 6px);max-width:min(280px,70vw);
     background:rgba(248,81,73,.12);color:var(--kill);border:1px solid rgba(248,81,73,.35);
@@ -73,6 +74,9 @@ function glyph (char) {
   return React.createElement('span', { className: 'avp-glyph', 'aria-hidden': true }, char);
 }
 
+/** Why a stay ended without this player leaving. */
+const ENDED = { full: 'The room filled up before you got in.', moved: 'You joined from another device.' };
+
 class JoinVoiceButton extends React.Component {
   constructor (props) {
     super(props);
@@ -92,7 +96,8 @@ class JoinVoiceButton extends React.Component {
     try {
       const voice = await groupVoiceClient.fetchVoice({ token: this.props.authToken });
       const joined = !!(voice && voice.joined && voice.groupId === this.props.groupId);
-      if (joined !== this.state.joined) this.setState({ joined });
+      const ended = voice && voice.ended && voice.ended.groupId === this.props.groupId ? voice.ended.reason : null;
+      if (joined !== this.state.joined || ended !== this.state.ended) this.setState({ joined, ended });
     } catch (_) { /* ignore */ }
   }
 
@@ -143,8 +148,8 @@ class JoinVoiceButton extends React.Component {
         'aria-pressed': joined,
         onClick: () => this.toggle()
       }, tipProps(tip)), label),
-      this.state.error
-        ? React.createElement('span', { className: 'chat-voice-err' }, this.state.error)
+      this.state.error || ENDED[this.state.ended]
+        ? React.createElement('span', { className: 'chat-voice-err' }, this.state.error || ENDED[this.state.ended])
         : null
     );
   }
@@ -242,6 +247,8 @@ class ActiveVoicePanel extends React.Component {
       this.stopMesh();
       return;
     }
+    // Another room, or a new stay in this one: the old calls belong to nobody.
+    if (this._mesh && this._mesh.localPeerId !== voice.webrtcPeerId) this.stopMesh();
     if (!this._mesh) {
       const settings = voice.settings || groupVoiceSettings.defaultVoiceSettings();
       this._mesh = new VoiceMesh({
@@ -250,9 +257,11 @@ class ActiveVoicePanel extends React.Component {
           webrtcPeerId: voice.webrtcPeerId,
           joinedAt: voice.joinedAt
         },
+        iceServers: ICE_SERVERS.concat(voice.relayServers || []),
         inputDeviceId: settings.inputDeviceId,
         outputDeviceId: settings.outputDeviceId,
         sendSignal: (toPeerId, signal) => groupVoiceClient.sendVoiceSignal(voice.groupId, toPeerId, signal),
+        onState: () => { if (this._mesh) this.forceUpdate(); },
         onSpeaking: (on) => {
           groupVoiceClient.publishSpeaking(voice.groupId, on).catch(() => {});
         }
@@ -262,22 +271,27 @@ class ActiveVoicePanel extends React.Component {
       this._mesh.setDeafened(!!this.state.deafened || !!settings.deafened);
       this._mesh.setVadSensitivity(settings.vadSensitivity);
     }
+    const mesh = this._mesh;
     try {
-      await this._mesh.syncMembers(voice.members || []);
+      await mesh.syncMembers(voice.members || []);
+      if (this._mesh === mesh && this.state.error) this.setState({ error: null });
     } catch (e) {
+      if (this._mesh !== mesh) return;
       this.setState({ error: (e && e.message) || 'microphone failed' });
     }
   }
 
   async drainSignals () {
-    if (!this.state.voice || !this.state.voice.joined || !this._mesh) return;
+    if (!this.state.voice || !this.state.voice.joined || !this._mesh || this._draining) return;
+    this._draining = true;
     try {
       const rows = await groupVoiceClient.fetchVoiceSignals();
       for (const row of rows || []) {
         if (!row || row.fromPeerId === this.state.voice.webrtcPeerId) continue;
-        await this._mesh.handleSignal(row.fromPeerId, row.signal);
+        if (this._mesh) await this._mesh.handleSignal(row.fromPeerId, row.signal).catch(() => {});
       }
     } catch (_) { /* ignore */ }
+    this._draining = false;
   }
 
   async refresh () {
@@ -342,6 +356,13 @@ class ActiveVoicePanel extends React.Component {
       ' · ' + members.length + '/' + (voice.cap || 8);
     const pttLabel = groupVoiceSettings.pttBindLabel(settings.pttKey);
     const muteTip = this.state.muted ? 'Unmute microphone' : 'Mute microphone';
+    const others = members.filter((m) => m && m.webrtcPeerId !== voice.webrtcPeerId);
+    const nameOf = (m) => m.handle || (m.pubkey && m.pubkey.slice(0, 8)) || 'member';
+    const stateOf = (m) => (this._mesh && others.includes(m) ? this._mesh.stateOf(m.webrtcPeerId) : 'connected');
+    const blocked = others.filter((m) => stateOf(m) === 'blocked').map(nameOf);
+    const problem = this.state.error ||
+      (voice.unreachable ? 'Not connected to other players. New calls wait until the network is back.' : null) ||
+      (blocked.length ? `Can't connect to ${blocked.join(', ')}. A network may be blocking direct calls; still trying.` : null);
     const deafenTip = this.state.deafened ? 'Undeafen' : 'Deafen';
     const pttTip = this.state.pttHeld
       ? ('Talking · release ' + pttLabel)
@@ -351,15 +372,13 @@ class ActiveVoicePanel extends React.Component {
       role: 'status',
       'aria-label': 'Voice · ' + groupLabel
     },
-      this.state.error
-        ? React.createElement('div', { className: 'avp-err' }, this.state.error)
-        : null,
+      problem ? React.createElement('div', { className: 'avp-err' }, problem) : null,
       React.createElement('div', { className: 'avp-card' },
         React.createElement('div', { className: 'avp-dots', 'aria-label': 'Speakers' },
           members.map((m) => React.createElement('span', {
             key: m.webrtcPeerId || m.pubkey,
-            className: 'avp-dot' + (m.speaking ? ' on' : ''),
-            title: m.handle || (m.pubkey && m.pubkey.slice(0, 8)) || 'member'
+            className: 'avp-dot' + (m.speaking ? ' on' : '') + (stateOf(m) === 'connected' ? '' : ' away'),
+            title: nameOf(m) + (stateOf(m) === 'connected' ? '' : ' (connecting…)')
           }))
         ),
         React.createElement('div', { className: 'avp-row' },

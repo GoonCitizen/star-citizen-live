@@ -7,8 +7,7 @@
 
 const React = require('react');
 const { constructHref } = require('../functions/transactionConstruct');
-
-const BASE = '/services/star-citizen/bitcoin';
+const { BASE, readWalletKeys, walletQuery, pickBalanceSats } = require('../functions/personalWallet');
 
 const CSS = `
   .bwp-form{display:grid;gap:10px;max-width:520px}
@@ -30,20 +29,6 @@ const SATS = (n) => {
   if (n == null || !Number.isFinite(Number(n))) return '—';
   return Number(n).toLocaleString() + ' sats';
 };
-
-function pickBalanceSats (summary) {
-  if (!summary || typeof summary !== 'object') return null;
-  const raw = summary.wallet || summary.data || summary;
-  if (raw.balanceSats != null) return Number(raw.balanceSats);
-  if (raw.confirmedSats != null) return Number(raw.confirmedSats);
-  if (raw.balance != null && Number.isFinite(Number(raw.balance))) {
-    return Math.round(Number(raw.balance) * 1e8);
-  }
-  if (raw.summary && raw.summary.trusted != null) {
-    return Math.round(Number(raw.summary.trusted) * 1e8);
-  }
-  return null;
-}
 
 function pickTxList (payload) {
   if (!payload) return [];
@@ -86,25 +71,6 @@ class BitcoinWalletPanel extends React.Component {
     }
   }
 
-  async resolveXpub () {
-    const bridge = (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.identity) || null;
-    if (!bridge || typeof bridge.get !== 'function') return null;
-    try {
-      const summary = await bridge.get();
-      const wallet = summary && summary.unlocked && summary.wallet;
-      if (wallet && wallet.segwit && wallet.segwit.xpub) {
-        this._standardXpub = (wallet.standard && wallet.standard.xpub) || '';
-        return String(wallet.segwit.xpub).trim();
-      }
-    } catch (_) { /* ignore */ }
-    return null;
-  }
-
-  xpubQuery () {
-    const q = `xpub=${encodeURIComponent(this.state.xpub)}`;
-    return this._standardXpub ? `${q}&standardXpub=${encodeURIComponent(this._standardXpub)}` : q;
-  }
-
   async bootstrap () {
     if (this.props.bitcoinEnable === false) {
       this.setState({ error: null, summary: null, status: null, txs: [], receive: null, xpub: null });
@@ -121,8 +87,8 @@ class BitcoinWalletPanel extends React.Component {
       });
       return;
     }
-    const xpub = await this.resolveXpub();
-    this.setState({ xpub }, () => this.refresh());
+    this._keys = await readWalletKeys();
+    this.setState({ xpub: this._keys && this._keys.xpub }, () => this.refresh());
   }
 
   async refresh () {
@@ -137,7 +103,7 @@ class BitcoinWalletPanel extends React.Component {
     }
     this.setState({ loading: true, error: null, notice: null });
     try {
-      const q = this.xpubQuery();
+      const q = walletQuery(this._keys);
       const idx = this.state.receiveIndex || 0;
       const [statusRes, walletRes, recvRes, txRes, faucetRes] = await Promise.all([
         fetch(`${BASE}/status`).then((r) => r.json().then((j) => ({ ok: r.ok, j }))),
