@@ -237,8 +237,7 @@ async function build (dir, opts = {}) {
   let source;
   if (opts.source) {
     base = fs.readFileSync(opts.source);
-    const zlib = require('zlib');
-    source = { crc: typeof zlib.crc32 === 'function' ? zlib.crc32(base) : 0, usize: base.length, file: opts.source };
+    source = { crc: p4k.crc32c(base), usize: base.length, file: opts.source };
   } else {
     const { entry, data } = await p4k.readEntry(path.join(dir, 'Data.p4k'));
     base = data;

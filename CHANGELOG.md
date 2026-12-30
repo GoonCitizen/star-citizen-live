@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] — Fabric-free rebuild (`feature/fabric-free-m1`)
 ### Fixed
+- **GoonStrings could not be turned on** ("CRC mismatch unpacking … global.ini"): the
+  game's archive uses CRC-32C checksums, and the app checked for the zip kind.
 - **Group voice could not connect:** the public Hub stopped accepting the app's call
   setup, and the app ignored the refusal. Setup now goes over the group's own Fabric
   network, sealed to the player it is for. Players who join late see everyone,

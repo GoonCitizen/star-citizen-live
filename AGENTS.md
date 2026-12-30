@@ -188,7 +188,7 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   readability pack for the game's `global.ini` (same idea as MrKraken's
   StarStrings, none of its strings — StarStrings has no license). Labels are
   computed from the player's own `global.ini`, unpacked read-only from
-  `Data.p4k` (`functions/p4k.js`: ZIP64, zstd), so the pack always matches the
+  `Data.p4k` (`functions/p4k.js`: ZIP64, zstd, CRC-32C), so the pack always matches the
   installed build (`functions/goonStrings.js`): components `Mil/1/D Tundra`
   (class/size/grade from the item description), missiles `[EM] …` (tracking
   signal), `Raw X` → `X (Raw)`, `Heph (Raw)`, `[!]` illegal substances. No

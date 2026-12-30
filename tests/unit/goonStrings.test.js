@@ -80,6 +80,18 @@ describe('p4k reader', () => {
     assert.strictEqual(data.toString('utf8'), BASE_INI);
     assert.strictEqual(await p4k.findEntry(path.join(dir, 'Data.p4k'), 'Data/missing.ini'), null);
   });
+
+  it('checks the CRC-32C the game writes, and refuses damaged data', async () => {
+    assert.strictEqual(p4k.crc32c(Buffer.from('123456789')), 0xe3069283, 'the published check value');
+    const { dir } = makeChannel();
+    const file = path.join(dir, 'Data.p4k');
+    const data = Buffer.from(BASE_INI);
+    const pack = (crc) => makeP4k(file, [{ name: p4k.GLOBAL_INI_ENTRY, data, crc }]);
+    pack(require('zlib').crc32(data));
+    assert.ok((await p4k.readEntry(file)).data.equals(data), 'repacked as an ordinary zip');
+    pack(12345);
+    await assert.rejects(p4k.readEntry(file), /damaged \(checksum mismatch\)/);
+  });
 });
 
 describe('GoonStrings install', () => {

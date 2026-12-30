@@ -2,16 +2,19 @@
 
 const fs = require('fs');
 const zlib = require('zlib');
+const { crc32c } = require('../../functions/p4k');
 
-/** A small Data.p4k: ZIP64 end records, PK\x03\x14 local headers, zstd body. */
+/**
+ * A small Data.p4k: ZIP64 end records, PK\x03\x14 local headers, zstd body,
+ * and the game's CRC-32C and 206-byte central extra. `crc` overrides the checksum.
+ */
 function makeP4k (file, entries) {
   const parts = [];
   const central = [];
   let offset = 0;
-  for (const { name, data, method = 100 } of entries) {
+  for (const { name, data, method = 100, crc = crc32c(data) } of entries) {
     const body = method === 100 ? zlib.zstdCompressSync(data) : method === 8 ? zlib.deflateRawSync(data) : data;
     const nameBuf = Buffer.from(name);
-    const crc = zlib.crc32(data) >>> 0;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x14034b50, 0);
     local.writeUInt16LE(method, 8);
@@ -20,17 +23,21 @@ function makeP4k (file, entries) {
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(nameBuf.length, 26);
     parts.push(local, nameBuf, body);
-    // Central entry with ZIP64 extra for the offset (exercise parsing).
-    const extra = Buffer.alloc(12);
-    extra.writeUInt16LE(0x0001, 0);
-    extra.writeUInt16LE(8, 2);
-    extra.writeBigUInt64LE(BigInt(offset), 4);
+    // Sizes and offset are in the ZIP64 block; block lengths include their header.
+    const extra = Buffer.alloc(206);
+    for (const [at, id, length] of [[0, 0x0001, 32], [32, 0x5000, 132], [164, 0x5002, 6], [170, 0x5003, 36]]) {
+      extra.writeUInt16LE(id, at);
+      extra.writeUInt16LE(length, at + 2);
+    }
+    extra.writeBigUInt64LE(BigInt(data.length), 4);
+    extra.writeBigUInt64LE(BigInt(body.length), 12);
+    extra.writeBigUInt64LE(BigInt(offset), 20);
     const c = Buffer.alloc(46);
     c.writeUInt32LE(0x02014b50, 0);
     c.writeUInt16LE(method, 10);
     c.writeUInt32LE(crc, 16);
-    c.writeUInt32LE(body.length, 20);
-    c.writeUInt32LE(data.length, 24);
+    c.writeUInt32LE(0xffffffff, 20);
+    c.writeUInt32LE(0xffffffff, 24);
     c.writeUInt16LE(nameBuf.length, 28);
     c.writeUInt16LE(extra.length, 30);
     c.writeUInt32LE(0xffffffff, 42);

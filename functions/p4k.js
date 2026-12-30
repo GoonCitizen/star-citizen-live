@@ -9,7 +9,10 @@
  * (`Data\Localization\english\global.ini`), so this module:
  *   - finds the central directory (ZIP64 end records),
  *   - scans it in chunks for one entry name (the directory is large),
- *   - reads and decompresses that entry, checking its CRC-32.
+ *   - reads and decompresses that entry, checking its size and checksum.
+ *
+ * The game stores a CRC-32C (Castagnoli) where a zip has a CRC-32; see
+ * https://github.com/dolkensp/unp4k/blob/main/docs/p4k-format.md.
  *
  * The archive is opened read-only and never written. Encrypted entries are
  * refused (decompression fails); pass a base global.ini by hand instead.
@@ -27,6 +30,23 @@ const MAX = 0xffffffff;
 const CHUNK = 8 * 1024 * 1024;
 
 const GLOBAL_INI_ENTRY = 'Data\\Localization\\english\\global.ini';
+
+const CRC32C_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0x82f63b78 : c >>> 1;
+  return c;
+});
+
+/**
+ * CRC-32C of a buffer (`zlib.crc32` is the other polynomial).
+ * @param {Buffer} data
+ * @returns {number}
+ */
+function crc32c (data) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i++) crc = CRC32C_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
 
 function normalizeName (name) {
   return String(name || '').replace(/\//g, '\\').toLowerCase();
@@ -192,14 +212,16 @@ async function readEntry (file, entryName = GLOBAL_INI_ENTRY) {
   } catch (e) {
     throw new Error(`Could not unpack ${entry.name} (${e.message}); it may be encrypted — pass a base global.ini instead`);
   }
-  if (typeof zlib.crc32 === 'function' && (zlib.crc32(data) >>> 0) !== (entry.crc >>> 0)) {
-    throw new Error(`CRC mismatch unpacking ${entry.name}`);
+  // An archive repacked by an ordinary zip tool has the zip CRC-32 instead.
+  if (data.length !== entry.usize || (crc32c(data) !== entry.crc && zlib.crc32(data) !== entry.crc)) {
+    throw new Error(`${entry.name} in Data.p4k is damaged (checksum mismatch); verify the game files in the RSI Launcher`);
   }
   return { entry, data };
 }
 
 module.exports = {
   GLOBAL_INI_ENTRY,
+  crc32c,
   findEntry,
   readEntry,
   centralDirectory,
