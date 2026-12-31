@@ -29,6 +29,8 @@ const SECRETS_FILE = 'telemetry.secrets.json';
 // Bump when the disclosure the player agrees to changes (they are asked again).
 // 2: derived events may be shared with peers when log sharing is on (D-023
 // amended). Consent given to version 1 ("never shared") is asked again.
+// The journal kept forever instead of 30 days did not bump it: it stays on this
+// computer, and asking again would stop recording until the player answers.
 const DISCLOSURE_VERSION = 2;
 
 const CVARS = {

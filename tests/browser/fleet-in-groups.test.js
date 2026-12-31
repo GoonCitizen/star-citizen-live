@@ -135,7 +135,7 @@ describe('Fleets in Groups in the browser', { timeout: 180000 }, () => {
   });
 
   it('deletes a fleet, and stays available in Offline Mode', async () => {
-    await click('.fl-btn', 'Delete');
+    await until(() => click('.fl-btn:not([disabled])', 'Delete'), 'the fleet\'s buttons');
     assert.ok(await waitForBodyText(page, 'Fleet deleted', 10000));
     await page.evaluate(async () => {
       await fetch('/settings/offlineMode', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value: true }) });

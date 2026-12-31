@@ -34,7 +34,7 @@ one-time prompt ("Set up" / "Not now") until the player sets it up or
 dismisses it.
 
 1. **Read and agree.** What is read, what it's used for, where it is kept
-   (on this computer, journal 30 days), that it is read-only, the limits, and
+   (on this computer, the journal until they delete it), that it is read-only, the limits, and
    that the project is unofficial. The SDK licence §4 requires this before use.
 2. **Turn on Game Telemetry in the game:** Options › Comms, FOIP, VR & Head
    Tracking, scroll to the end, set **Game Telemetry** to Yes. Leave **Game
@@ -75,7 +75,9 @@ passphrases trip `RESOURCE_EXHAUSTED` for every client, and goes back to step 3.
   details once per revision, so the manager keeps the last details it received.
 - **Journal** (on by default; the player can turn it off): the events as day
   files, `<store root>/telemetry/journal-YYYY-MM-DD.jsonl` (directory 0700,
-  files 0600), pruned after 30 days.
+  files 0600). Kept forever: only "Stop and delete" removes them. An event that
+  can't be written waits in memory and goes out with the next one. Live readings
+  (`live`) are not journaled.
 
 ## Home cockpit
 
@@ -95,7 +97,10 @@ Derived events go into the general event store (`state.telemetry`, counted
 as `telemetry` in session counts). When the player shares logs, globally or
 with chosen peers (Settings → Peers), they ride the same `SCEventBatch`
 uplink as Game.log events, as the `telemetry` collection, and peers keep
-them. Turning sharing on also sends the recorded journal (newest 1000).
+them forever (`services/SharedTelemetry.js`): day files
+`<store root>/telemetry-shared/shared-YYYY-MM-DD.jsonl`, each event once, apart
+from the player's own journal, so "Stop and delete" leaves them. Anyone on the
+network can send events, so at most 20,000 new ones per sender per day are saved. Turning sharing on also sends the recorded journal (newest 1000).
 
 Only these fields travel, sent or received (`functions/telemetryShare.js`):
 kind, time, player handle, ship name / class / manufacturer, quantum
@@ -142,9 +147,11 @@ steps), `services/TelemetryManager.js`, `components/TelemetrySetup.js`.
 |---|---|
 | `GET /services/star-citizen/telemetry[?probe=0]` | Status, walkthrough `steps`, `prompt`, `live`, recent `events`, `channels` with their user.cfg flags. Never returns the passphrase. |
 | `GET …/telemetry/live` | `consent`, `state`, `ageMs`, `live`, recent `events`. No port probe and no user.cfg reads, for a one-second refresh. |
-| `GET …/telemetry/journal?limit=` | Journal events, newest last. |
+| `GET …/telemetry/journal?limit=&before=` | Journal events, newest last; `before` (ISO time, inclusive) reads further back. |
+| `GET …/telemetry/shared?limit=&before=` | Events peers shared, newest last. |
 | `POST …/telemetry/consent { accept: true }` | Agree to the current disclosure (`DISCLOSURE_VERSION`). |
 | `POST …/telemetry/dismiss` | Hide the dashboard prompt. |
+| `POST …/telemetry/stop` | Stop: withdraw consent and forget the passphrase, keep the journal. |
 | `POST …/telemetry/passphrase { passphrase }` or `{ fromUserCfg: <channel dir> }` | Save the passphrase (`telemetry.secrets.json`, 0600) and connect. |
 | `POST …/telemetry/settings { address?, journal? }` | Change the address or turn the journal on or off. |
 | `POST …/telemetry/reconnect` | Retry now. |

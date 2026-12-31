@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
 > most of which was removed in the fabric-free rebuild — treat them as historical.
 
 ## [Unreleased] — Fabric-free rebuild (`feature/fabric-free-m1`)
+### Changed
+- **Telemetry history is kept forever:** the journal no longer loses days older than
+  30, telemetry can be stopped without deleting it, and events that can't be saved
+  at once are retried. Telemetry that peers share with you is saved too.
+
 ### Fixed
 - **GoonStrings could not be turned on** ("CRC mismatch unpacking … global.ini"): the
   game's archive uses CRC-32C checksums, and the app checked for the zip kind.

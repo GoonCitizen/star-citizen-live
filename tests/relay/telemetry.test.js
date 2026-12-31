@@ -114,6 +114,43 @@ test('TelemetryClient stops on UNAUTHENTICATED and waits on UNAVAILABLE', async 
   assert.strictEqual(none.status.state, 'no-passphrase');
 });
 
+test('telemetry history is kept forever, whatever happens to a write', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-telemetry-keep-'));
+  let stored = { journal: true };
+  const make = () => new TelemetryManager({ settingsDir: dir, loadSettings: () => stored, saveSettings: (v) => { stored = v; } });
+  const journalDir = path.join(dir, 'telemetry');
+  const row = (ts) => JSON.stringify({ ts, kind: 'telemetry:spawn' });
+  try {
+    fs.mkdirSync(journalDir);
+    fs.writeFileSync(path.join(journalDir, 'journal-2019-03-01.jsonl'), row('2019-03-01T10:00:00.000Z') + '\n' + row('2019-03-01T11:00:00.000Z') + '\n');
+    const today = path.join(journalDir, `journal-${new Date().toISOString().slice(0, 10)}.jsonl`);
+    fs.writeFileSync(today, '{"ts":"cut sho'); // the app crashed while writing
+
+    let tm = make();
+    tm.start();
+    tm._record({ kind: 'telemetry:first' });
+    assert.deepStrictEqual(tm.journal().map((e) => e.kind), ['telemetry:spawn', 'telemetry:spawn', 'telemetry:first']);
+    assert.deepStrictEqual(tm.journal({ before: '2019-03-01T10:30:00Z' }).map((e) => e.ts), ['2019-03-01T10:00:00.000Z']);
+
+    // A write that fails is not a lost event.
+    const append = fs.appendFileSync;
+    fs.appendFileSync = () => { throw new Error('ENOSPC'); };
+    try { tm._record({ kind: 'telemetry:second' }); } finally { fs.appendFileSync = append; }
+    assert.strictEqual(tm.journal().length, 3);
+    tm.stop();
+    assert.strictEqual(tm.journal().at(-1).kind, 'telemetry:second');
+
+    // Years later, and after stopping, it is all still there.
+    tm = make();
+    tm.start();
+    tm.revoke({ keepHistory: true });
+    assert.strictEqual(tm.consent, false);
+    assert.strictEqual(tm.journal().length, 4);
+    tm.revoke();
+    assert.strictEqual(fs.existsSync(journalDir), false, 'only Stop and delete removes it');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('TelemetryManager needs consent + passphrase, derives local events, journals, and revokes', async () => {
   const mock = await startMockService({ passphrase: 'MySecret123', frames: SCRIPT });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-telemetry-'));
@@ -232,8 +269,14 @@ test('LiveRelay telemetry walkthrough over HTTP', async () => {
     assert.strictEqual(r.status, 200);
     assert.ok(r.body.data.length > 0 && r.body.data.length <= 5);
 
+    r = await request(port, 'POST', `${base}/stop`, {});
+    assert.strictEqual(r.body.consent, false);
+    assert.strictEqual(r.body.hasPassphrase, false);
+    assert.match(r.body.historySince, /^\d{4}-\d\d-\d\d$/, 'history kept');
+
     r = await request(port, 'DELETE', base);
     assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.historySince, null);
     assert.strictEqual(r.body.consent, false);
     assert.strictEqual(r.body.hasPassphrase, false);
     assert.strictEqual(r.body.prompt, false, 'stays dismissed after Stop and delete');
@@ -248,6 +291,7 @@ test('telemetry routes are refused on hosted relays', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-telemetry-srv-'));
   const svc = new LiveRelay({ port: 0, mode: 'server', settingsDir: path.join(root, 'store'), missions: { enable: false }, fabric: { enable: false }, peers: [] });
   assert.strictEqual(svc.telemetryManager, null);
+  assert.ok(svc.sharedTelemetry, 'but what peers share is kept there');
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -294,9 +338,62 @@ test('telemetry events join the general store and the log-share uplink only when
     assert.strictEqual(theirs.player, 'Wingman');
     assert.ok(!('vitals' in theirs));
     assert.strictEqual(queued().length, before);
+    assert.deepStrictEqual(svc.sharedTelemetry.read().map((e) => [e.source, e.player]), [[peer, 'Wingman']], 'saved; own events are not in there');
     assert.throws(() => svc._ingestEvent(peer, 'telemetry', { kind: 'player:death', timestamp: '2026-12-21T01:02:00Z' }), /not a telemetry event/);
   } finally {
     await svc.stop();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('telemetry peers share is kept across restarts, once, and apart from the player\'s own', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-telemetry-peers-'));
+  const peer = '02' + 'ab'.repeat(32);
+  const event = (timestamp, player = 'Wingman') => ({ kind: 'telemetry:death', timestamp, player });
+  const boot = async (mode) => {
+    const svc = new LiveRelay({
+      port: 0, mode, settingsDir: path.join(root, 'store'), logfile: path.join(root, 'missing.log'), missions: { enable: false }, fabric: { enable: false }, peers: []
+    });
+    await svc.start();
+    return svc;
+  };
+  let svc = await boot();
+  try {
+    for (const t of ['2026-12-21T02:00:00Z', '2026-12-21T01:00:00Z', '2026-12-22T01:00:00Z', '1999-01-01T00:00:00Z']) {
+      assert.strictEqual(svc._ingestEvent(peer, 'telemetry', event(t)).created, true);
+    }
+    await svc.stop();
+    svc = await boot();
+    let news = 0;
+    svc.on('telemetry:ingest', () => { news++; });
+    assert.strictEqual(svc._ingestEvent(peer, 'telemetry', event('2026-12-21T01:00:00Z')).created, false, 'sent again');
+    assert.strictEqual(svc._ingestEvent(peer, 'telemetry', event('2026-12-23T01:00:00Z')).created, true);
+    assert.strictEqual(news, 1);
+    svc.telemetryManager.revoke();
+    const base = `/services/star-citizen/telemetry/shared`;
+    const port = svc.server.address().port;
+    let r = await request(port, 'GET', base);
+    assert.deepStrictEqual(r.body.data.map((e) => e.timestamp.slice(0, 13)), ['1999-01-01T00', '2026-12-21T01', '2026-12-21T02', '2026-12-22T01', '2026-12-23T01']);
+    r = await request(port, 'GET', `${base}?before=2026-12-21T01:30:00Z&limit=1`);
+    assert.deepStrictEqual(r.body.data.map((e) => e.timestamp.slice(0, 13)), ['2026-12-21T01']);
+    assert.deepStrictEqual(fs.readdirSync(path.join(root, 'store', 'telemetry-shared')).sort(),
+      ['shared-2026-12-21.jsonl', 'shared-2026-12-22.jsonl', 'shared-2026-12-23.jsonl', 'shared-undated.jsonl']);
+  } finally {
+    await svc.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('one sender cannot fill the disk with shared telemetry', () => {
+  const SharedTelemetry = require('../../services/SharedTelemetry');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-telemetry-flood-'));
+  try {
+    const said = [];
+    const kept = new SharedTelemetry({ settingsDir: root, limit: 3, debug: (m) => said.push(m) });
+    const row = (id, source) => ({ id, source, timestamp: '2026-12-21T01:00:00.000Z' });
+    for (let i = 0; i < 9; i++) kept.keep(row('a' + i, 'flood'));
+    kept.keep(row('b', 'friend'));
+    assert.deepStrictEqual(kept.read().map((e) => e.id), ['a0', 'a1', 'a2', 'b']);
+    assert.strictEqual(said.length, 1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

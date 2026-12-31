@@ -333,8 +333,9 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   Comms, FOIP, VR & Head Tracking → paste the passphrase (or use a channel's
   `user.cfg` line, read-only) → load in. Store setting `telemetry` (not
   settable via `PUT /settings`); passphrase in `telemetry.secrets.json` (0600).
-  Live summary + derived events (`source: 'telemetry'`) + optional 30-day
-  journal `telemetry/journal-*.jsonl`. Derived events join the general event
+  Live summary + derived events (`source: 'telemetry'`) + optional
+  journal `telemetry/journal-*.jsonl` (kept forever; only "Stop and delete" removes it).
+  What peers share is kept forever in `telemetry-shared/` (`services/SharedTelemetry.js`). Derived events join the general event
   store (`state.telemetry`) and, when the player shares logs (`shareLogsGlobal`
   or per-peer `shareLogs`), the `SCEventBatch` uplink as the `telemetry`
   collection; peers ingest them under the field whitelist in
@@ -342,7 +343,7 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
   The live summary, passphrase, and journal files stay local; not sent to
   Discord / `GameStateSnapshot` / group shares / linked signers, not folded
   into Game.log history; never calls `TriggerGameAction` (licence §4). Routes
-  `GET|POST|DELETE /services/star-citizen/telemetry[/live|journal|consent|dismiss|passphrase|settings|reconnect]`
+  `GET|POST|DELETE /services/star-citizen/telemetry[/live|journal|shared|consent|dismiss|stop|passphrase|settings|reconnect]`
   (desktop only). Home shows the live summary (`components/Cockpit.js`,
   `functions/cockpitView.js`): display only, never shared. Schema tables adapt CIG's `.proto` under the Star Citizen
   Developer Terms (`docs/licenses/`), not MIT. See `docs/STAR-CITIZEN-TELEMETRY.md`.

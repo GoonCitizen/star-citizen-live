@@ -547,6 +547,11 @@ class StarCitizenService extends EventEmitter {
     // uplink like any Game.log event (D-023 amended). The live summary,
     // passphrase, and journal files stay on this computer.
     this.telemetryManager = null;
+    // Telemetry peers share is kept forever, on relays too.
+    const SharedTelemetry = require('../services/SharedTelemetry');
+    this.sharedTelemetry = this.settings.settingsDir
+      ? new SharedTelemetry({ settingsDir: this.settings.settingsDir, debug: (m) => this.emit('debug', m) })
+      : null;
     if (this.settings.mode !== 'server' && !this._isAndroidMode()) {
       const TelemetryManager = require('../services/TelemetryManager');
       this.telemetryManager = new TelemetryManager({
@@ -6331,7 +6336,15 @@ class StarCitizenService extends EventEmitter {
     if (!this.state[collection] || typeof this.state[collection] !== 'object') {
       this.state[collection] = {};
     }
-    const existed = !!this.state[collection][id];
+    let existed = !!this.state[collection][id];
+    if (!existed && collection === 'telemetry' && this.sharedTelemetry) {
+      const row = Object.assign({ id, source }, data);
+      // Kept in an earlier run: known, so not news.
+      if (!this.sharedTelemetry.keep(row)) {
+        this.state.telemetry[id] = row;
+        existed = true;
+      }
+    }
     if (!existed) {
       this.state[collection][id] = Object.assign({ id, source }, data);
       if (collection === 'kills') this.emit('kill', this.state[collection][id]);
@@ -9010,7 +9023,11 @@ class StarCitizenService extends EventEmitter {
           if (!this._requireSession(req, send)) return;
           if (sub === '/') return send(200, await tm.status({ probe: url.searchParams.get('probe') !== '0' }));
           if (sub === '/live') return send(200, tm.liveStatus());
-          if (sub === '/journal') return send(200, { type: 'TelemetryJournal', data: tm.journal({ limit: url.searchParams.get('limit') }) });
+          if (sub === '/journal') return send(200, { type: 'TelemetryJournal', data: tm.journal({ limit: url.searchParams.get('limit'), before: url.searchParams.get('before') }) });
+          if (sub === '/shared') {
+            const kept = this.sharedTelemetry;
+            return send(200, { type: 'SharedTelemetry', data: kept ? kept.read({ limit: url.searchParams.get('limit'), before: url.searchParams.get('before') }) : [] });
+          }
           return send(404, { error: 'not found' });
         }
         if (req.method !== 'POST' && req.method !== 'DELETE') return send(405, { error: 'method not allowed' });
@@ -9031,6 +9048,8 @@ class StarCitizenService extends EventEmitter {
             tm.accept();
           } else if (sub === '/dismiss') {
             tm.dismissPrompt();
+          } else if (sub === '/stop') {
+            tm.revoke({ keepHistory: true });
           } else if (sub === '/passphrase') {
             tm.setPassphrase({ passphrase: d.passphrase, fromUserCfg: d.fromUserCfg });
           } else if (sub === '/settings') {
@@ -15569,6 +15588,7 @@ class StarCitizenService extends EventEmitter {
     this._flushHistory();
     if (this.snapshotManager) this.snapshotManager.stop();
     if (this.telemetryManager) this.telemetryManager.stop();
+    if (this.sharedTelemetry) this.sharedTelemetry.save();
     if (this.marketManager) { try { this.marketManager.stop(); } catch (_) { /* best effort */ } }
     if (this.discordBot) {
       try { await this.discordBot.stop(); } catch (_) { /* ignore */ }

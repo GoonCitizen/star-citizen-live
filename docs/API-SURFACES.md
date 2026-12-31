@@ -286,9 +286,11 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `POST` | `/strings/uninstall` | `{ dir \| channel }`; restores what install replaced. Desktop only. |
 | `GET` `DELETE` | `/telemetry` | Session; SC 5.0 game telemetry status, walkthrough steps, live summary (`?probe=0` skips the port check). `DELETE` = stop, forget the passphrase, delete the journal. Desktop only (hosted / Android 400). The live summary stays local; derived events are shared as the `telemetry` SCEventBatch collection only when log sharing is on. See `docs/STAR-CITIZEN-TELEMETRY.md`. |
 | `GET` | `/telemetry/live` | Session; `{ consent, state, ageMs, live, events }` for the Home cockpit's one-second refresh (no port probe). Desktop only; the live summary stays local. |
-| `GET` | `/telemetry/journal` | Session; `?limit=`. Local telemetry events, newest last. |
+| `GET` | `/telemetry/journal` | Session; `?limit=&before=` (ISO time, inclusive). Local telemetry events, newest last, kept until the player deletes them. |
+| `GET` | `/telemetry/shared` | Session; `?limit=&before=`. Telemetry events peers shared with this node (`source` = sender), newest last, kept forever. Desktop only; hosted relays keep them but don't serve them. |
 | `POST` | `/telemetry/consent` | `{ accept: true }`; agree to the telemetry disclosure. |
 | `POST` | `/telemetry/dismiss` | Hide the dashboard setup prompt. |
+| `POST` | `/telemetry/stop` | Withdraw consent and forget the passphrase; the journal stays. |
 | `POST` | `/telemetry/passphrase` | `{ passphrase }` or `{ fromUserCfg: <channel dir> }`; stored 0600 outside the Store, never returned. |
 | `POST` | `/telemetry/settings` | `{ address?, journal? }`. |
 | `POST` | `/telemetry/reconnect` | Retry the game connection now. |

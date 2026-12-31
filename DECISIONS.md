@@ -102,6 +102,12 @@ across players. The player-enabled half holds; RSI's documentation names no
 such transfer, and peers keeping each other's events is pooling. The text
 below records the original, local-only decision.
 
+**Amendment (2026-12-30, owner decision):** the journal is kept forever, not 30
+days; the player can stop with or without deleting it. Consent is not asked again
+for this, since that would stop recording until the player answers. Telemetry that
+peers share is also saved forever, on relays too, which carries the departure from
+§5 (no pooling across players) further: before, it was gone on restart.
+
 **Decision:** GoonCitizen desktop reads the game client's
 `sc.game.telemetry.v1` gRPC service (Alpha 5.0+) once the player walks through
 setup: agree to a disclosure, turn on Game Telemetry in the game, paste the

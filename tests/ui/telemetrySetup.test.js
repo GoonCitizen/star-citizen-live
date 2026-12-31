@@ -42,6 +42,13 @@ describe('TelemetrySetup walkthrough', () => {
     assert.ok(text.includes('Continue'));
   });
 
+  it('keeps history until the player deletes it, and says so', () => {
+    assert.ok(render(status()).includes('kept until you delete it'));
+    const stopped = render(status({ historySince: '2026-12-21' }));
+    assert.ok(stopped.includes('history since 2026-12-21 is still on this computer'));
+    assert.ok(stopped.includes('Delete history'));
+  });
+
   it('then explains where the switch is in the game', () => {
     const text = render(status({ consent: true }));
     assert.ok(text.includes('Comms, FOIP, VR & Head Tracking'));

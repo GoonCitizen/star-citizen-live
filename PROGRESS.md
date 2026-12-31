@@ -68,7 +68,7 @@ roster and a saved empty one mean different things and must compare unequal.
 
 Desktop reads Alpha 5.0's `sc.game.telemetry.v1` service after a four-step
 walkthrough (disclosure → turn on in game → passphrase → load in), with a
-one-time dashboard prompt. It keeps a live summary and a 30-day local journal
+one-time dashboard prompt. It keeps a live summary and a local journal (kept forever since 2026-12-30)
 of derived events (spawn/death/downed, vehicle, quantum travel, location,
 jurisdiction, CrimeStat, aUEC, contract). Nothing leaves the computer and no
 game actions are sent (proposed D-023). Zero new dependencies: `http2` plus a

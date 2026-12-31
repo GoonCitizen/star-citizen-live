@@ -94,14 +94,25 @@ class TelemetrySetup extends React.Component {
     }
   }
 
-  renderConsent () {
+  renderDelete (st, label) {
+    return h('button', {
+      className: 'st-btn ghost',
+      disabled: this.state.busy,
+      onClick: () => {
+        const since = st.historySince ? ` since ${st.historySince}` : '';
+        if (typeof window === 'undefined' || window.confirm(`Stop reading telemetry, forget the passphrase and delete all telemetry history${since}? This can't be undone.`)) this.act('', null, 'DELETE');
+      }
+    }, label);
+  }
+
+  renderConsent (st) {
     return h('div', { className: 'tm-step' },
       h('p', { className: 'd' },
         'Star Citizen Alpha 5.0 can stream your own game state to programs on this computer: ship, flight instruments, fuel, quantum travel, shields, your character\'s vitals, location and jurisdiction, CrimeStat, aUEC balance, and the contract you track.'),
       h('ul', { className: 'd', style: { margin: '6px 0 8px 18px' } },
         h('li', null, 'Used for: a live panel here and, if you keep it on, a journal of what happened (deaths, quantum jumps, contracts, aUEC changes) for your own history.'),
-        h('li', null, 'Shared like your Game.log events: if you share logs with peers (Settings → Peers, globally or per peer), the events above (deaths, seats, ships, quantum jumps, location, jurisdiction, CrimeStat, aUEC changes, tracked contract) go to those peers, who keep them. With log sharing off, nothing leaves this computer. The live panel and your passphrase never leave it.'),
-        h('li', null, 'Kept for 30 days in the journal (stores/gooncitizen/telemetry/). Turn the journal off, or press Stop and delete, at any time.'),
+        h('li', null, 'Shared like your Game.log events: if you share logs with peers (Settings → Peers, globally or per peer), the events above (deaths, seats, ships, quantum jumps, location, jurisdiction, CrimeStat, aUEC changes, tracked contract) go to those peers, who keep them permanently: deleting your history here does not delete their copies. With log sharing off, nothing leaves this computer. The live panel and your passphrase never leave it.'),
+        h('li', null, 'The journal (stores/gooncitizen/telemetry/) is kept until you delete it. Turn it off, stop, or press Stop and delete, at any time.'),
         h('li', null, 'Read-only: GoonCitizen never sends game actions. Leave Game Telemetry Actions off in the game.'),
         h('li', null, 'Limits: the game sends this only while you are loaded in, and CIG may change the fields in any patch. Kills are not part of it.'),
         h('li', null, 'Unofficial and independent: not endorsed or supported by Roberts Space Industries or Cloud Imperium Games. Support and privacy questions: the GoonCitizen issue tracker.')
@@ -109,7 +120,10 @@ class TelemetrySetup extends React.Component {
       h('label', { style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 8 } },
         h('input', { type: 'checkbox', checked: this.state.agreed, onChange: (e) => this.setState({ agreed: e.target.checked }) }),
         'I understand and want GoonCitizen to read my game telemetry'),
-      h('button', { className: 'st-btn', disabled: !this.state.agreed || this.state.busy, onClick: () => this.act('/consent', { accept: true }) }, 'Continue')
+      h('button', { className: 'st-btn', disabled: !this.state.agreed || this.state.busy, onClick: () => this.act('/consent', { accept: true }) }, 'Continue'),
+      st.historySince ? h('div', { className: 'st-row', style: { marginTop: 8 } },
+        h('span', { className: 'd' }, `Your telemetry history since ${st.historySince} is still on this computer.`),
+        this.renderDelete(st, 'Delete history')) : null
     );
   }
 
@@ -199,7 +213,7 @@ class TelemetrySetup extends React.Component {
     return h('div', { style: { marginTop: 10 } },
       h('label', { style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 12.5, marginBottom: 6 } },
         h('input', { type: 'checkbox', checked: st.settings.journal, disabled: this.state.busy, onChange: (e) => this.act('/settings', { journal: e.target.checked }) }),
-        'Keep a journal of telemetry events on this computer (30 days)'),
+        'Keep a journal of telemetry events on this computer' + (st.historySince ? ` (since ${st.historySince}, kept until you delete it)` : ' (kept until you delete it)')),
       st.remoteAddress ? h('div', { className: 'st-note' }, `Reading telemetry from ${st.settings.address}, not this computer. The game does not encrypt this connection: anyone on the network path can read the passphrase and your telemetry.`) : null,
       h('details', null,
         h('summary', { className: 'd' }, 'Address'),
@@ -213,13 +227,8 @@ class TelemetrySetup extends React.Component {
       ),
       h('div', { className: 'st-row', style: { marginTop: 8 } },
         h('button', { className: 'st-btn ghost', disabled: this.state.busy, onClick: () => this.act('/reconnect', {}) }, 'Reconnect'),
-        h('button', {
-          className: 'st-btn ghost',
-          disabled: this.state.busy,
-          onClick: () => {
-            if (typeof window === 'undefined' || window.confirm('Stop reading telemetry, forget the passphrase and delete the telemetry journal?')) this.act('', null, 'DELETE');
-          }
-        }, 'Stop and delete'))
+        h('button', { className: 'st-btn ghost', disabled: this.state.busy, title: 'Stop reading and forget the passphrase; your history stays', onClick: () => this.act('/stop', {}) }, 'Stop'),
+        this.renderDelete(st, 'Stop and delete'))
     );
   }
 
@@ -236,7 +245,7 @@ class TelemetrySetup extends React.Component {
         h('ol', { className: 'tm-steps', style: { margin: '6px 0 10px 18px', fontSize: 12.5 } },
           st.steps.map((x) => h('li', { key: x.id, style: { color: x.done ? 'var(--good)' : (x.current ? 'var(--text)' : 'var(--muted)'), fontWeight: x.current ? 600 : 400 } },
             (x.done ? '✓ ' : '') + x.title))),
-        current === 'consent' ? this.renderConsent() : null,
+        current === 'consent' ? this.renderConsent(st) : null,
         current === 'enable' ? this.renderEnable(st) : null,
         current === 'passphrase' ? this.renderPassphrase(st) : null,
         st.consent && current !== 'passphrase' && st.hasPassphrase

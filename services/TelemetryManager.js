@@ -13,7 +13,8 @@
  *   list (spawn / death / downed / seat, vehicle, quantum travel, location,
  *   jurisdiction, contract, CrimeStat, aUEC) and, if the player keeps the
  *   journal on, appends them to day files under
- *   `<store root>/telemetry/journal-YYYY-MM-DD.jsonl` (kept `retentionDays`).
+ *   `<store root>/telemetry/journal-YYYY-MM-DD.jsonl`. Nothing here removes
+ *   them but the player's own "Stop and delete".
  *
  * Sharing (D-023, amended by the owner): LiveRelay puts each derived event
  * into the general event store, and when the player shares logs (globally
@@ -27,12 +28,12 @@
  * Events: `status`, `live` (summary), `event` (derived event).
  */
 
-const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 
 const { TelemetryClient, normalizePassphrase, isLoopbackHost, probePort, parseAddress } = require('../functions/scTelemetryClient');
 const cfg = require('../functions/scTelemetryConfig');
+const { DayJournal } = require('../functions/dayJournal');
 const { SCHEMA_VERSION, GAME_VERSION } = require('../functions/scTelemetrySchema');
 
 const RECENT_MAX = 200;
@@ -277,7 +278,6 @@ class TelemetryManager extends EventEmitter {
    * @param {function(): Object} opts.loadSettings read the stored `telemetry` setting
    * @param {function(Object): void} opts.saveSettings persist it
    * @param {function(): Array<{channel: string, dir: string}>} [opts.findChannels]
-   * @param {number} [opts.retentionDays] journal day files kept (default 30)
    */
   constructor (opts = {}) {
     super();
@@ -285,7 +285,9 @@ class TelemetryManager extends EventEmitter {
     this._loadSettings = typeof opts.loadSettings === 'function' ? opts.loadSettings : () => ({});
     this._saveSettings = typeof opts.saveSettings === 'function' ? opts.saveSettings : () => {};
     this._findChannels = typeof opts.findChannels === 'function' ? opts.findChannels : () => [];
-    this.retentionDays = opts.retentionDays || 30;
+    this._journal = this.settingsDir
+      ? new DayJournal({ dir: path.join(this.settingsDir, 'telemetry'), prefix: 'journal', time: 'ts', debug: (m) => this.emit('debug', m) })
+      : null;
     this.client = null;
     this.live = null;
     this.recent = [];
@@ -306,20 +308,16 @@ class TelemetryManager extends EventEmitter {
 
   get consent () { return cfg.hasConsent(this.settings); }
 
-  get journalDir () {
-    return this.settingsDir ? path.join(this.settingsDir, 'telemetry') : null;
-  }
-
   /** Start streaming when the player has agreed and a passphrase is stored. */
   start () {
     this._started = true;
-    this._pruneJournal();
     this._sync();
     return this;
   }
 
   stop () {
     this._started = false;
+    if (this._journal) this._journal.save();
     if (this.client) {
       this.client.removeAllListeners();
       this.client.stop();
@@ -373,29 +371,9 @@ class TelemetryManager extends EventEmitter {
     this.recent.push(event);
     if (this.recent.length > RECENT_MAX) this.recent.splice(0, this.recent.length - RECENT_MAX);
     this.emit('event', event);
-    if (this.settings.journal && this.journalDir) {
-      try {
-        fs.mkdirSync(this.journalDir, { recursive: true, mode: 0o700 });
-        const file = path.join(this.journalDir, `journal-${event.ts.slice(0, 10)}.jsonl`);
-        fs.appendFileSync(file, JSON.stringify(event) + '\n', { mode: 0o600 });
-      } catch (e) {
-        this.emit('debug', `[TELEMETRY] journal write failed: ${e.message}`);
-      }
-    }
-  }
-
-  _journalFiles () {
-    const dir = this.journalDir;
-    if (!dir || !fs.existsSync(dir)) return [];
-    return fs.readdirSync(dir).filter((f) => /^journal-\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort();
-  }
-
-  _pruneJournal () {
-    const cutoff = new Date(Date.now() - this.retentionDays * 86400000).toISOString().slice(0, 10);
-    for (const f of this._journalFiles()) {
-      if (f.slice(8, 18) < cutoff) {
-        try { fs.unlinkSync(path.join(this.journalDir, f)); } catch (_) {}
-      }
+    if (this.settings.journal && this._journal) {
+      this._journal.add(event);
+      this._journal.save();
     }
   }
 
@@ -403,19 +381,11 @@ class TelemetryManager extends EventEmitter {
    * Journal events, newest last.
    * @param {Object} [opts]
    * @param {number} [opts.limit] default 500
+   * @param {string} [opts.before] ISO time (inclusive), to read further back
    * @returns {Array<Object>}
    */
   journal (opts = {}) {
-    const limit = Math.max(1, Math.min(5000, Number(opts.limit) || 500));
-    const out = [];
-    for (const f of this._journalFiles().reverse()) {
-      const lines = fs.readFileSync(path.join(this.journalDir, f), 'utf8').split('\n').filter(Boolean);
-      for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
-        try { out.push(JSON.parse(lines[i])); } catch (_) {}
-      }
-      if (out.length >= limit) break;
-    }
-    return out.reverse();
+    return this._journal ? this._journal.read(opts) : [];
   }
 
   /**
@@ -449,6 +419,7 @@ class TelemetryManager extends EventEmitter {
       channels,
       steps: cfg.setupSteps({ consent: this.consent, serviceSeen: listening === true || cfgOn, hasPassphrase, clientState }),
       prompt: !this.consent && !settings.promptDismissedAt,
+      historySince: (this._journal && this._journal.days()[0]) || null,
       live: this.live,
       events: this.recent.slice(-50)
     };
@@ -532,14 +503,16 @@ class TelemetryManager extends EventEmitter {
   }
 
   /**
-   * Withdraw consent: stop, forget the passphrase, delete the journal and
-   * everything held in memory.
+   * Withdraw consent: stop, forget the passphrase and what is in memory, and
+   * delete the journal unless the player keeps it.
+   * @param {Object} [opts]
+   * @param {boolean} [opts.keepHistory]
    */
-  revoke () {
+  revoke (opts = {}) {
     this.stop();
     this._started = true;
     if (this.settingsDir) cfg.writePassphrase(this.settingsDir, null);
-    if (this.journalDir && fs.existsSync(this.journalDir)) fs.rmSync(this.journalDir, { recursive: true, force: true });
+    if (!opts.keepHistory && this._journal) this._journal.clear();
     this.live = null;
     this.recent = [];
     this._contract = null;
