@@ -25,6 +25,7 @@ const path = require('path');
 const locate = require('./locate');
 const p4k = require('./p4k');
 const strings = require('./goonStrings');
+const { buildInWorker } = require('./goonStringsBuild');
 
 const INI_RELATIVE = path.join('data', 'Localization', 'english', 'global.ini');
 const LANGUAGE_LINE = 'g_language = english';
@@ -149,19 +150,19 @@ function readManifest (storeRoot, dir) {
 const sourceCache = new Map();
 
 /**
- * The p4k entry for global.ini, cached by archive size + mtime.
+ * The p4k entries GoonStrings reads, cached by archive size + mtime.
  * @param {string} dir
- * @returns {Promise<null|{ crc: number, usize: number, csize: number, method: number }>}
+ * @returns {Promise<null|{ text: (object|null), database: (object|null) }>}
  */
-async function sourceEntry (dir) {
+async function sourceEntries (dir) {
   const file = path.join(dir, 'Data.p4k');
   let st;
   try { st = fs.statSync(file); } catch (_) { return null; }
   const key = `${file}|${st.size}|${st.mtimeMs}`;
   if (sourceCache.has(key)) return sourceCache.get(key);
-  const entry = await p4k.findEntry(file);
-  sourceCache.set(key, entry);
-  return entry;
+  const [text, database] = await p4k.findEntries(file, [p4k.GLOBAL_INI_ENTRY, p4k.DATABASE_ENTRY]);
+  sourceCache.set(key, { text, database });
+  return sourceCache.get(key);
 }
 
 /**
@@ -180,15 +181,15 @@ async function channelStatus (dir, opts = {}) {
     build: readBuild(dir),
     source: null,
     sourceError: null,
-    installed: { path: iniPath, exists: false, ours: false, marker: null, modified: false },
+    installed: { path: iniPath, exists: false, ours: false, marker: null, modified: false, stats: null, contractsError: null },
     userCfg: Object.assign({ path: cfgPath }, userCfgLanguage(readText(cfgPath))),
     rulesVersion: strings.RULES_VERSION,
     state: 'not-installed',
     upToDate: false
   };
   try {
-    const entry = await sourceEntry(dir);
-    if (entry) out.source = { crc: entry.crc, size: entry.usize, marker: `${(entry.crc >>> 0).toString(16).padStart(8, '0')}:${entry.usize}` };
+    const { text, database } = (await sourceEntries(dir)) || {};
+    if (text) out.source = { crc: text.crc, size: text.usize, marker: strings.entryMark(text), database: database ? strings.entryMark(database) : null };
     else out.sourceError = 'global.ini not found in Data.p4k';
   } catch (e) {
     out.sourceError = e.message;
@@ -202,9 +203,16 @@ async function channelStatus (dir, opts = {}) {
   out.installed.ours = true;
   out.installed.marker = marker;
   const manifest = readManifest(opts.storeRoot, dir);
+  if (manifest) {
+    out.installed.stats = manifest.stats || null;
+    out.installed.contractsError = manifest.contractsError || null;
+  }
   if (manifest && manifest.sha256 && manifest.sha256 !== strings.sha256(ini)) out.installed.modified = true;
   const stale = (marker.rules || 0) < strings.RULES_VERSION ||
-    (out.source && marker.src !== out.source.marker);
+    (out.source && marker.src !== out.source.marker) ||
+    // Contracts can change in a patch that leaves the text alone. A pack built
+    // without contract labels does not name the database and does not need it.
+    (out.source && marker.data && marker.data !== out.source.database);
   if (stale) out.state = 'outdated';
   else if (out.installed.modified) out.state = 'modified';
   else if (!out.userCfg.configured) out.state = 'needs-config';
@@ -227,24 +235,13 @@ async function status (opts = {}) {
  * Generate the pack for a channel without installing it.
  * @param {string} dir
  * @param {Object} [opts]
- * @param {string} [opts.source] A base global.ini to use instead of Data.p4k.
+ * @param {string} [opts.source] A base global.ini to use instead of Data.p4k's.
  * @param {Object} [opts.rules]
  * @param {string} [opts.appVersion]
- * @returns {Promise<{ text: string, stats: object, source: object }>}
+ * @returns {Promise<{ text: string, stats: object, source: object, contractsError: (string|null) }>}
  */
 async function build (dir, opts = {}) {
-  let base;
-  let source;
-  if (opts.source) {
-    base = fs.readFileSync(opts.source);
-    source = { crc: p4k.crc32c(base), usize: base.length, file: opts.source };
-  } else {
-    const { entry, data } = await p4k.readEntry(path.join(dir, 'Data.p4k'));
-    base = data;
-    source = entry;
-  }
-  const out = strings.buildStrings(base, { rules: opts.rules, marker: strings.markerFor(source, opts.appVersion) });
-  return Object.assign(out, { source: { crc: source.crc, size: source.usize } });
+  return buildInWorker(dir, opts);
 }
 
 function assertChannelDir (dir) {
@@ -307,12 +304,14 @@ async function install (dir, opts = {}) {
   manifest.build = readBuild(dir);
   manifest.sha256 = strings.sha256(Buffer.from(built.text, 'utf8'));
   manifest.stats = built.stats;
+  manifest.contractsError = built.contractsError;
   writeAtomic(manifestPath(opts.storeRoot, dir), JSON.stringify(manifest, null, 2));
 
   return {
     type: 'GoonStringsInstall',
     dir,
     stats: built.stats,
+    contractsError: built.contractsError,
     replaced: existing ? (strings.readMarker(existing) ? 'goonstrings' : 'other') : null,
     userCfg: cfg,
     status: await channelStatus(dir, opts)

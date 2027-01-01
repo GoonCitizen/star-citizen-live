@@ -187,15 +187,24 @@ npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + buil
 - `npm run goonstrings` — `scripts/goonstrings.js`. **GoonStrings**, a
   readability pack for the game's `global.ini` (same idea as MrKraken's
   StarStrings, none of its strings — StarStrings has no license). Labels are
-  computed from the player's own `global.ini`, unpacked read-only from
+  computed from the player's own `global.ini` and `Game2.dcb`, unpacked read-only from
   `Data.p4k` (`functions/p4k.js`: ZIP64, zstd, CRC-32C), so the pack always matches the
   installed build (`functions/goonStrings.js`): components `Mil/1/D Tundra`
-  (class/size/grade from the item description), missiles `[EM] …` (tracking
-  signal), `Raw X` → `X (Raw)`, `Heph (Raw)`, `[!]` illegal substances. No
-  contract labels (that data is not in global.ini). `functions/goonStringsInstall.js`
+  (class/size/grade from the item description), missiles `[EM2] …` (tracking
+  signal and size), `Raw X` → `X (Raw)`, `Heph (Raw)`, `[!]` illegal substances,
+  ore signatures and the mining journal by rarity (`functions/miningStrings.js`).
+  Contracts come from the DataCore database (`functions/dataCore.js` reads it,
+  `functions/missionFacts.js` / `missionShips.js` pull out the facts,
+  `functions/missionLabels.js` words them): titles get `[100 Rep] [BP]`,
+  descriptions reputation per organization, cooldown, ships to expect, scenario
+  points, and blueprints. Contracts the game marks not for release are used only
+  when a text has no others. The build runs on a worker thread
+  (`functions/goonStringsBuild.js`); when the database cannot be read, items are
+  still labelled and `contractsError` says why. Bump `RULES_VERSION` when the
+  output changes. `functions/goonStringsInstall.js`
   finds channel folders (installs + the tailed Game.log's folder), reports
   `not-installed` / `foreign` / `current` / `outdated` (game patch or rules bump:
-  marker key `GoonStrings_Build=r<rules> src=<crc>:<size>` vs the p4k entry) /
+  marker key `GoonStrings_Build=r<rules> src=<crc>:<size> data=<crc>:<size>` vs the p4k entries) /
   `modified` / `needs-config` (user.cfg lacks `g_language = english`), and
   installs/updates/uninstalls. It writes only
   `<channel>/data/Localization/english/global.ini` and the `g_language` line of

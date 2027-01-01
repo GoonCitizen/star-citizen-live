@@ -7,6 +7,14 @@ All notable changes to this project will be documented in this file.
 > most of which was removed in the fabric-free rebuild — treat them as historical.
 
 ## [Unreleased] — Fabric-free rebuild (`feature/fabric-free-m1`)
+### Added
+- **GoonStrings labels missions**, read from your own game files: titles show the
+  reputation paid and whether blueprints are awarded (`[100 Rep] [BP]`), and
+  descriptions list reputation per organization, cooldown, ships to expect, scenario
+  points, and the possible blueprints. Hauling titles say where the run goes. It also
+  adds radar signatures to ores, sorts the mining journal by rarity, shows missile
+  size, and shortens names that scrolled. Update it from Settings → Game & overlay.
+
 ### Changed
 - **Telemetry history is kept forever:** the journal no longer loses days older than
   30, telemetry can be stopped without deleting it, and events that can't be saved

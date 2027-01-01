@@ -46,6 +46,8 @@ second product.
 ### D. Game data / APIs / extraction  *(codename → friendly-name enrichment)*
 | Project | Lang | Take | Notes |
 |---|---|---|---|
+| [diogotr7/StarBreaker](https://github.com/diogotr7/StarBreaker) | Rust | **format** | DataCore (`Game2.dcb`) layout, reimplemented in `functions/dataCore.js`. |
+| [Osiris-DevWorks/smart-citizen](https://github.com/Osiris-DevWorks/smart-citizen) | Python | **ideas** | How contracts link to reputation, blueprints, cooldowns, and spawn tags; reimplemented in `functions/missionFacts.js` / `missionShips.js`. |
 | [dolkensp/unp4k](https://github.com/dolkensp/unp4k) | C# | **tool** | Extracts `Data.p4k` (global.ini, DataForge). The local, durable way to map mission/ship codenames → names. |
 | [Dymerz/StarCitizen-GameData](https://github.com/Dymerz/StarCitizen-GameData) | C# | **tool/data** | Converts game data XML → JSON/SQL — turns DataForge into a usable lookup table. |
 | [StarCitizenWiki/API](https://github.com/StarCitizenWiki/API) | PHP | **live API** (in use: ships, locations, knowledge base; bulk copies welcome with a visible credit link; no commercial use under the RSI Fandom FAQ) | Scraped game data + public API (ships, missions). Enrichment source (community-run → fragility caveat). |

@@ -282,7 +282,7 @@ use `:id` (pubkey, hash, slug, snowflake — as implemented).
 | `POST` | `/corpus/import` | Local-player; hosted 400. |
 | `POST` | `/corpus/remove` | Local-player. |
 | `GET` | `/strings` | Session; GoonStrings status per channel. Desktop only (hosted / Android 400). |
-| `POST` | `/strings/install` | `{ dir \| channel }`; writes global.ini + user.cfg `g_language`. Desktop only. |
+| `POST` | `/strings/install` | `{ dir \| channel }`; writes global.ini + user.cfg `g_language`; returns `stats` and `contractsError` (why contracts are not labelled, else null). Desktop only. |
 | `POST` | `/strings/uninstall` | `{ dir \| channel }`; restores what install replaced. Desktop only. |
 | `GET` `DELETE` | `/telemetry` | Session; SC 5.0 game telemetry status, walkthrough steps, live summary (`?probe=0` skips the port check). `DELETE` = stop, forget the passphrase, delete the journal. Desktop only (hosted / Android 400). The live summary stays local; derived events are shared as the `telemetry` SCEventBatch collection only when log sharing is on. See `docs/STAR-CITIZEN-TELEMETRY.md`. |
 | `GET` | `/telemetry/live` | Session; `{ consent, state, ageMs, live, events }` for the Home cockpit's one-second refresh (no port probe). Desktop only; the live summary stays local. |

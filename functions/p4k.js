@@ -5,10 +5,10 @@
  *
  * `Data.p4k` is a ZIP64 archive (local headers may carry the `PK\x03\x14`
  * signature instead of `PK\x03\x04`; entries are stored, deflated, or zstd
- * compressed — method 100). GoonStrings only needs one file out of it
- * (`Data\Localization\english\global.ini`), so this module:
+ * compressed — method 100). GoonStrings only needs two files out of it (the
+ * English text and the DataCore database), so this module:
  *   - finds the central directory (ZIP64 end records),
- *   - scans it in chunks for one entry name (the directory is large),
+ *   - scans it in chunks for the entry names (the directory is large),
  *   - reads and decompresses that entry, checking its size and checksum.
  *
  * The game stores a CRC-32C (Castagnoli) where a zip has a CRC-32; see
@@ -30,6 +30,7 @@ const MAX = 0xffffffff;
 const CHUNK = 8 * 1024 * 1024;
 
 const GLOBAL_INI_ENTRY = 'Data\\Localization\\english\\global.ini';
+const DATABASE_ENTRY = 'Data\\Game2.dcb';
 
 const CRC32C_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -46,6 +47,18 @@ function crc32c (data) {
   let crc = 0xffffffff;
   for (let i = 0; i < data.length; i++) crc = CRC32C_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
+}
+
+const DOWNLOADING = 'Star Citizen is still downloading (this part of Data.p4k has not arrived yet); try again when the RSI Launcher has finished';
+
+/** Whether packed data has a 4 KiB run of zeros, which only a missing part does. */
+function hasEmptyBlock (data) {
+  const block = 4096;
+  const zeros = Buffer.alloc(block);
+  for (let i = 0; i + block <= data.length; i += block) {
+    if (data[i] === 0 && data.compare(zeros, 0, block, i, i + block) === 0) return true;
+  }
+  return false;
 }
 
 function normalizeName (name) {
@@ -116,13 +129,15 @@ function parseZip64Extra (extra, fields) {
 }
 
 /**
- * Find one entry in the archive's central directory.
+ * Find entries in the archive's central directory, in one pass.
  * @param {string} file Path to Data.p4k.
- * @param {string} [entryName] Archive path (either slash).
- * @returns {Promise<null|{ name: string, method: number, flags: number, crc: number, csize: number, usize: number, offset: number }>}
+ * @param {Array<string>} entryNames Archive paths (either slash).
+ * @returns {Promise<Array<null|{ name: string, method: number, flags: number, crc: number, csize: number, usize: number, offset: number }>>}
+ *   One result per name, null where there is no such entry.
  */
-async function findEntry (file, entryName = GLOBAL_INI_ENTRY) {
-  const want = normalizeName(entryName);
+async function findEntries (file, entryNames) {
+  const wanted = entryNames.map(normalizeName);
+  const found = entryNames.map(() => null);
   const fh = await fs.promises.open(file, 'r');
   try {
     const { size: fileSize } = await fh.stat();
@@ -149,13 +164,14 @@ async function findEntry (file, entryName = GLOBAL_INI_ENTRY) {
         continue;
       }
       const name = buf.toString('utf8', 46, 46 + nameLen);
-      if (normalizeName(name) === want) {
+      const at = wanted.indexOf(normalizeName(name));
+      if (at >= 0) {
         const fields = parseZip64Extra(buf.subarray(46 + nameLen, 46 + nameLen + extraLen), {
           csize: buf.readUInt32LE(20),
           usize: buf.readUInt32LE(24),
           offset: buf.readUInt32LE(42)
         });
-        return {
+        found[at] = {
           name,
           flags: buf.readUInt16LE(8),
           method: buf.readUInt16LE(10),
@@ -164,13 +180,24 @@ async function findEntry (file, entryName = GLOBAL_INI_ENTRY) {
           usize: fields.usize,
           offset: fields.offset
         };
+        if (found.every(Boolean)) return found;
       }
       buf = buf.subarray(total);
     }
-    return null;
+    return found;
   } finally {
     await fh.close();
   }
+}
+
+/**
+ * Find one entry.
+ * @param {string} file Path to Data.p4k.
+ * @param {string} [entryName] Archive path (either slash).
+ * @returns {Promise<null|object>}
+ */
+async function findEntry (file, entryName = GLOBAL_INI_ENTRY) {
+  return (await findEntries(file, [entryName]))[0];
 }
 
 function decompress (method, data, usize) {
@@ -196,13 +223,17 @@ async function readEntry (file, entryName = GLOBAL_INI_ENTRY) {
   if (!entry) throw new Error(`${entryName} not found in ${file}`);
   const fh = await fs.promises.open(file, 'r');
   let raw;
+  let arrived = true;
   try {
     const local = await readAt(fh, entry.offset, 30);
+    // The launcher writes the index first and fills the files in afterwards.
+    if (local.every((byte) => byte === 0)) throw new Error(DOWNLOADING);
     if (local.length < 30 || !SIG_LOCAL.includes(local.readUInt32LE(0))) {
       throw new Error('Bad p4k local file header');
     }
     const start = entry.offset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28);
     raw = await readAt(fh, start, entry.csize);
+    arrived = !hasEmptyBlock(raw);
   } finally {
     await fh.close();
   }
@@ -210,6 +241,7 @@ async function readEntry (file, entryName = GLOBAL_INI_ENTRY) {
   try {
     data = decompress(entry.method, raw, entry.usize);
   } catch (e) {
+    if (!arrived) throw new Error(DOWNLOADING);
     throw new Error(`Could not unpack ${entry.name} (${e.message}); it may be encrypted — pass a base global.ini instead`);
   }
   // An archive repacked by an ordinary zip tool has the zip CRC-32 instead.
@@ -221,8 +253,10 @@ async function readEntry (file, entryName = GLOBAL_INI_ENTRY) {
 
 module.exports = {
   GLOBAL_INI_ENTRY,
+  DATABASE_ENTRY,
   crc32c,
   findEntry,
+  findEntries,
   readEntry,
   centralDirectory,
   normalizeName

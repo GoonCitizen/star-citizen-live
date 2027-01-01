@@ -9,6 +9,19 @@ next. Each milestone closes with a short retro. Newest at the top.
 
 ---
 
+## GoonStrings: missions from the game's own database
+**Date:** 2026-12-30 · branch `feature/passport` (owner commits)
+
+GoonStrings now reads `Game2.dcb` as well as `global.ini`, so contracts show what
+they pay in reputation and blueprints. Compared with StarStrings on the same build
+(5.0.0 / 13486822), reputation per organization agrees on nearly every contract; the
+rest differ because StarStrings also counts versions the game marks not for release.
+Cooldowns: where the game has a contract's cooldown switched off but a time is left
+in the data, StarStrings shows the time and GoonStrings does not. Radar signatures
+are not in the game files, so those are a table of players' measurements.
+
+---
+
 ## Announcing through rendezvous nodes (no public host needed)
 **Date:** 2026-12-21 · branch `feature/rsi` (staged; owner commits)
 

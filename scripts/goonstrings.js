@@ -10,8 +10,8 @@
  *   npm run goonstrings -- build --out global.ini [--source base.ini]
  *
  * Flags: --dir (channel folder, repeatable), --channel (pick one of those found),
- * --source (base global.ini instead of Data.p4k), --no-configure (leave user.cfg),
- * --rules components,missiles,raw,abbreviations,illegal (only these), --store
+ * --source (base global.ini instead of Data.p4k's), --no-configure (leave user.cfg),
+ * --rules reputation,blueprints,… (only these; an unknown name lists them all), --store
  * (GoonCitizen store root; default SC_SETTINGS_DIR or stores/gooncitizen), --json.
  */
 
@@ -43,9 +43,19 @@ function parseArgs (argv) {
 function rulesFrom (list) {
   if (!list) return undefined;
   const on = new Set(String(list).split(',').map((s) => s.trim()).filter(Boolean));
+  const unknown = [...on].filter((k) => !(k in DEFAULT_RULES));
+  if (unknown.length) throw new Error(`Unknown rule: ${unknown.join(', ')} (choose from ${Object.keys(DEFAULT_RULES).join(', ')})`);
   const out = {};
   for (const k of Object.keys(DEFAULT_RULES)) out[k] = on.has(k);
   return out;
+}
+
+/** What a build labelled, for people. */
+function summarize (s, contractsError) {
+  const lines = [`  ${s.components} components, ${s.missiles} missiles, ${s.illegal} illegal goods, ${s.signatures} ore signatures`];
+  if (contractsError) lines.push(`  Contracts not labelled: ${contractsError}`);
+  else lines.push(`  ${s.titles} contract titles; descriptions: ${s.reputation} reputation, ${s.blueprints} blueprints, ${s.ships} ships, ${s.cooldowns} cooldowns, ${s.scenario} scenario points`);
+  return lines.join('\n');
 }
 
 function describe (c) {
@@ -95,9 +105,8 @@ async function main () {
   } else if (cmd === 'install' || cmd === 'update') {
     out = await install.install(pick(), opts);
     if (!args.json) {
-      const s = out.stats;
       console.log(`GoonStrings installed in ${out.dir}`);
-      console.log(`  ${s.components} components, ${s.missiles} missiles, ${s.raw} raw, ${s.abbreviations} abbreviations, ${s.illegal} illegal`);
+      console.log(summarize(out.stats, out.contractsError));
       if (out.replaced === 'other') console.log('  Replaced another global.ini (backed up; `uninstall` puts it back).');
       if (out.userCfg && out.userCfg.changed) console.log(`  user.cfg: set ${install.LANGUAGE_LINE}`);
       console.log(`  state: ${out.status.state}`);
@@ -114,8 +123,8 @@ async function main () {
     const dir = args.source ? (found[0] && found[0].dir) || process.cwd() : pick();
     out = await install.build(dir, opts);
     fs.writeFileSync(args.out, out.text);
-    out = { type: 'GoonStringsBuild', out: path.resolve(args.out), stats: out.stats, source: out.source };
-    if (!args.json) { console.log(`Wrote ${out.out}`); return; }
+    out = { type: 'GoonStringsBuild', out: path.resolve(args.out), stats: out.stats, source: out.source, contractsError: out.contractsError };
+    if (!args.json) { console.log(`Wrote ${out.out}\n${summarize(out.stats, out.contractsError)}`); return; }
   } else {
     throw new Error(`Unknown command: ${cmd}`);
   }

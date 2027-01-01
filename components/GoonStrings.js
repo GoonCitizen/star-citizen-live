@@ -52,7 +52,7 @@ class GoonStrings extends React.Component {
       const j = await res.json();
       if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
       const message = action === 'install'
-        ? `GoonStrings installed in ${channel.channel}. Restart the game to see it.`
+        ? `GoonStrings installed in ${channel.channel}${j.stats && j.stats.titles ? `, with ${j.stats.titles} contract titles labelled` : ''}. Restart the game to see it.`
         : `GoonStrings removed from ${channel.channel}.`;
       this.setState({ busy: null, message });
       await this.load();
@@ -74,6 +74,9 @@ class GoonStrings extends React.Component {
       React.createElement('div', { className: 'd', style: { margin: '4px 0 8px', wordBreak: 'break-all' } },
         [build, c.dir].filter(Boolean).join(' — ')),
       c.sourceError ? React.createElement('div', { className: 'st-note' }, `Could not read Data.p4k: ${c.sourceError}`) : null,
+      c.installed && c.installed.ours && c.installed.contractsError
+        ? React.createElement('div', { className: 'st-note' }, `Contracts are not labelled: ${c.installed.contractsError}`)
+        : null,
       c.state === 'foreign' ? React.createElement('div', { className: 'd' }, 'Installing backs up the current global.ini; Remove puts it back.') : null,
       React.createElement('div', { className: 'st-row' },
         React.createElement('button', { className: 'st-btn', disabled: busy || !!c.sourceError, onClick: () => this.act('install', c) }, busy ? 'Working…' : installLabel),
@@ -89,7 +92,7 @@ class GoonStrings extends React.Component {
     return React.createElement('div', { className: 'st-sec', id: 'settings-goonstrings' },
       React.createElement('h3', null, 'GoonStrings'),
       React.createElement('div', { className: 'd' },
-        'Readable item names in game: components show class/size/grade (Mil/1/D Tundra), missiles their tracking ([EM]), raw ores sort with refined ones, illegal goods get [!]. Built from your own game files, so it matches your build; we tell you when a patch makes it outdated. Writes only data/Localization/english/global.ini and the g_language line of user.cfg — Game.log is never touched.'),
+        'More to read in game. Contracts show the reputation they pay and whether they award blueprints ([100 Rep] [BP]) in the title, with cooldowns, ships to expect and the blueprint list in the description. Components show class/size/grade (Mil/1/D Tundra), missiles their tracking and size ([EM2]), ores their radar signature (RS 3585), illegal goods [!]. Built from your own game files, so it matches your build; we tell you when a patch makes it outdated. Writes only data/Localization/english/global.ini and the g_language line of user.cfg — Game.log is never touched.'),
       s.error ? React.createElement('div', { className: 'st-err' }, s.error) : null,
       s.message ? React.createElement('div', { className: 'st-ok' }, s.message) : null,
       s.loading

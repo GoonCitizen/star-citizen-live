@@ -22,7 +22,7 @@ const BASE_INI = '\ufeff' + [
   'item_NameWeapon_Gun=Arrowhead Sniper Rifle',
   'item_DescWeapon_Gun=Item Type: Sniper Rifle\\nSize: 1\\nClass: Ballistic',
   'items_commodities_quantainium_raw=Raw Quantanium',
-  'items_commodities_hephaestanite_raw=Raw Hephaestanite',
+  'items_commodities_hephaestanite_raw,P=Hephaestanite (R)',
   'items_commodities_widow=WiDoW',
   'items_commodities_widow_desc=WiDoW is a dangerous drug.',
   'Covalex_HaulCargo_AToB_title=Cargo Haul',
@@ -48,15 +48,24 @@ describe('GoonStrings rules', () => {
     assert.ok(text.includes('\r\n'), 'keeps CRLF');
     assert.match(text, /item_NameCOOL_RSI_S01_Tundra=Mil\/1\/D Tundra\r\n/);
     assert.match(text, /item_NamePOWR_ACOM_S02_Fierell=Cmp\/2\/A Fierell Cascade/);
-    assert.match(text, /item_NameMISL_BEHR_S02_Dominator=\[EM\] Dominator II Missile/);
+    assert.match(text, /item_NameMISL_BEHR_S02_Dominator=\[EM2\] Dominator II Missile/);
     assert.match(text, /item_NameWeapon_Gun=Arrowhead Sniper Rifle/, 'weapons are not components');
     assert.match(text, /items_commodities_quantainium_raw=Quantanium \(Raw\)/);
-    assert.match(text, /items_commodities_hephaestanite_raw=Heph \(Raw\)/);
+    assert.match(text, /items_commodities_hephaestanite_raw,P=Heph \(Raw\)/);
     assert.match(text, /items_commodities_widow=\[!\] WiDoW/);
     assert.match(text, /items_commodities_widow_desc=WiDoW is a dangerous drug\./, 'descriptions untouched');
     assert.match(text, /Covalex_HaulCargo_AToB_title=Cargo Haul/);
-    assert.deepStrictEqual(stats, { components: 2, missiles: 1, raw: 2, abbreviations: 1, illegal: 1 });
+    const labelled = Object.fromEntries(Object.entries(stats).filter(([, n]) => n));
+    assert.deepStrictEqual(labelled, { components: 2, missiles: 1, raw: 2, abbreviations: 1, illegal: 1 });
     assert.strictEqual(strings.readMarker(text).rules, 1);
+  });
+
+  it('shortens what the game would scroll or run together', () => {
+    const { text } = strings.buildStrings([
+      'item_NameGRIN_MultiTool_01_Mining=OreBit Mining Attachment', 'hud_mining_scanning_instability=Instability:',
+      'Pyro_SocialStation_1=People\'s Service Station Alpha', 'BHG_Danger_01=Very Low-Risk Target'
+    ].join('\n'));
+    assert.deepStrictEqual(text.split('\n').map((l) => l.split('=')[1]), ['Mining', 'Inst:', 'PSS Alpha', 'VLRT (Very Low Risk)']);
   });
 
   it('turns rules off', () => {
@@ -68,7 +77,9 @@ describe('GoonStrings rules', () => {
 
   it('reads the marker back', () => {
     const m = strings.readMarker('a=b\nGoonStrings_Build=r1 src=deadbeef:12 app=0.1.0\n');
-    assert.deepStrictEqual(m, { raw: 'r1 src=deadbeef:12 app=0.1.0', rules: 1, src: 'deadbeef:12', app: '0.1.0' });
+    assert.deepStrictEqual(m, { raw: 'r1 src=deadbeef:12 app=0.1.0', rules: 1, src: 'deadbeef:12', data: null, app: '0.1.0' });
+    const marker = strings.markerFor({ crc: 0xdeadbeef, usize: 12 }, '0.1.0', { crc: 1, usize: 2 });
+    assert.strictEqual(strings.readMarker(`GoonStrings_Build=${marker}`).data, '00000001:2');
   });
 });
 
