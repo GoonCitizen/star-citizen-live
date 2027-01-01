@@ -54,7 +54,7 @@ async function submitGameStateToHubSidechain (opts = {}) {
 
   let sidechainState;
   try {
-    sidechainState = require('@fabric/core/functions/sidechainState');
+    sidechainState = require('@fabric/core/types/chain').sidechain;
   } catch (_) {
     return { ok: false, error: '@fabric/core sidechainState unavailable' };
   }
@@ -107,7 +107,7 @@ async function submitGameStateToHubSidechain (opts = {}) {
 function buildGameStatePatchProposal (snap, existingContent = {}) {
   let sidechainState;
   try {
-    sidechainState = require('@fabric/core/functions/sidechainState');
+    sidechainState = require('@fabric/core/types/chain').sidechain;
   } catch (_) {
     return null;
   }

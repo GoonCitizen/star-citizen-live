@@ -4,9 +4,11 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 
 const {
+  APP_KINDS,
   hrefFor,
   fabricMessageHref,
   normalizeRecordId,
+  kindLabel,
   load
 } = require('../../functions/collectionRecords');
 
@@ -25,6 +27,12 @@ describe('collectionRecords', () => {
     assert.ok(fabricMessageHref('deadbeef').includes('/collections/fabric-message/'));
     assert.strictEqual(hrefFor('file', 'aa'.repeat(32)), '/files/' + 'aa'.repeat(32));
     assert.strictEqual(hrefFor('location', 'area18'), '/locations/area18');
+    assert.strictEqual(APP_KINDS.group.collection, 'groups');
+    assert.strictEqual(APP_KINDS.mission.collection, 'missions');
+    assert.strictEqual(APP_KINDS.person.collection, 'profiles');
+    assert.strictEqual(APP_KINDS.location.collection, 'locations');
+    assert.strictEqual(kindLabel('group'), 'Group');
+    assert.strictEqual(kindLabel('federation'), 'Federation');
     assert.strictEqual(normalizeRecordId('note', 'note:n1'), 'n1');
   });
 

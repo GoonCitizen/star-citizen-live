@@ -64,6 +64,21 @@ function mount (container, opts = {}) {
   controls.minDistance = 1.2;
   controls.maxDistance = 120;
 
+  // Draw only when something changed: nothing here moves by itself, and a
+  // constant 60 fps redraw takes GPU time from the game.
+  let raf = 0;
+  let alive = true;
+  function draw () {
+    raf = 0;
+    if (!alive) return;
+    controls.update(); // damping: fires `change`, so another frame, until settled
+    renderer.render(scene, camera);
+  }
+  function invalidate () {
+    if (alive && !raf) raf = requestAnimationFrame(draw);
+  }
+  controls.addEventListener('change', invalidate);
+
   const ambient = new THREE.AmbientLight(0x8899bb, 0.55);
   scene.add(ambient);
   const key = new THREE.PointLight(0xfff2cc, 1.4, 120);
@@ -87,6 +102,7 @@ function mount (container, opts = {}) {
     renderer.setSize(w, h, false);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = h + 'px';
+    invalidate();
   }
 
   function disposeObject (ch) {
@@ -114,8 +130,10 @@ function mount (container, opts = {}) {
       textureLoader.load(textureUrl, (tex) => {
         tex.colorSpace = THREE.SRGBColorSpace;
         scene.background = tex;
+        invalidate();
       }, undefined, () => {
         scene.background = new THREE.Color(tintHex || 0x05070c);
+        invalidate();
       });
     } else {
       scene.background = new THREE.Color(tintHex || 0x05070c);
@@ -234,6 +252,7 @@ function mount (container, opts = {}) {
           mat.map = tex;
           if (!isStar) mat.color.set(0xffffff);
           mat.needsUpdate = true;
+          invalidate();
         });
       }
       root.add(mesh);
@@ -286,6 +305,7 @@ function mount (container, opts = {}) {
         mat.map = tex;
         mat.color.set(0xffffff);
         mat.needsUpdate = true;
+        invalidate();
       });
     }
 
@@ -333,9 +353,13 @@ function mount (container, opts = {}) {
   }
 
   async function loadView () {
-    if (scale === 'galaxy') return loadGalaxy();
-    if (scale === 'body' && bodyToken) return loadBody(system, bodyToken);
-    return loadSystem(system);
+    try {
+      if (scale === 'galaxy') return await loadGalaxy();
+      if (scale === 'body' && bodyToken) return await loadBody(system, bodyToken);
+      return await loadSystem(system);
+    } finally {
+      invalidate();
+    }
   }
 
   function onPointer (ev) {
@@ -373,6 +397,7 @@ function mount (container, opts = {}) {
         camera.position.lerpVectors(startCam, endCam, e);
         controls.target.lerpVectors(startTgt, endTgt, e);
         controls.update();
+        invalidate();
         if (u < 1) requestAnimationFrame(anim);
         else onSelect(payload);
       }
@@ -384,19 +409,9 @@ function mount (container, opts = {}) {
 
   renderer.domElement.addEventListener('click', onPointer);
 
-  let raf = 0;
-  let alive = true;
-  function tick () {
-    if (!alive) return;
-    raf = requestAnimationFrame(tick);
-    controls.update();
-    renderer.render(scene, camera);
-  }
-
   const onResize = () => resize();
   window.addEventListener('resize', onResize);
   resize();
-  tick();
 
   const loadP = loadView().catch((err) => {
     console.warn('[UniverseExplorer]', err);
@@ -408,7 +423,7 @@ function mount (container, opts = {}) {
       bodyToken = null;
       scale = 'system';
       controls.minDistance = 1.2;
-      return loadSystem(system);
+      return loadView();
     },
     setScale (next) {
       scale = next.scale || scale;

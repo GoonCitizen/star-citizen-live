@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Peers — Fabric Network peer management (Network → Peers).
+ * Peers — Fabric Network peer management (Settings → Network → Peers).
  *
  * Peers are Fabric `host:port` addresses (AMP/Message over TCP/NOISE). The
- * default seeds are `hub.fabric.pub:7777` and `relay.goon.vc:7777`. Local
+ * default seeds are `hub.fabric.pub:7777`, `hub.goon.vc:7777`, and `relay.goon.vc:7777`. Local
  * dashboard HTTP on :3041 is UI only — not the peering transport.
  *
  * Log sharing is opt-in (D-017): per-peer "Share logs" and/or Settings
@@ -15,6 +15,7 @@
  */
 
 const React = require('react');
+const { visibleInterval } = require('../functions/visibleInterval');
 const ActivityHeatmap = require('./ActivityHeatmap');
 const {
   peeringInfoForGoonCitizen,
@@ -106,16 +107,16 @@ class Peers extends React.Component {
       announceBusy: false,
       advertiseDraft: ''
     };
-    this._timer = null;
+    this._stopTimer = null;
   }
 
   componentDidMount () {
     this.load();
-    this._timer = setInterval(() => this.load(), 5000);
+    this._stopTimer = visibleInterval(() => this.load(), 5000);
   }
 
   componentWillUnmount () {
-    if (this._timer) clearInterval(this._timer);
+    if (this._stopTimer) this._stopTimer();
   }
 
   async load () {
@@ -300,6 +301,10 @@ class Peers extends React.Component {
     return this.patchPeer(peer, { enabled: !(peer.enabled !== false) });
   }
 
+  async toggleRendezvous (peer) {
+    return this.patchPeer(peer, { rendezvous: !peer.rendezvous });
+  }
+
   async toggleShareLogs (peer) {
     return this.patchPeer(peer, { shareLogs: !peer.shareLogs });
   }
@@ -328,7 +333,7 @@ class Peers extends React.Component {
       React.createElement('h2', null, 'Network hubs (observe)'),
       React.createElement('div', { className: 'body' },
         React.createElement('div', { className: 'pr-hint' },
-          'Discovers hub.fabric.pub / relay.goon.vc via HTTP OPTIONS Application Resource Contract ',
+          'Discovers hub.fabric.pub / hub.goon.vc / relay.goon.vc via HTTP OPTIONS Application Resource Contract ',
           '(Fabric contract + peering capability), then reads live TCP / WebRTC registration counts. ',
           'Desktop dials Fabric TCP only; WebRTC counts show clients reachable through the hubs so gossip can fill open slots.'),
         React.createElement('div', { className: 'pr-id', style: { marginTop: 10 } },
@@ -545,8 +550,8 @@ class Peers extends React.Component {
           React.createElement('div', { className: 'pr-hint' },
             'Native Fabric TCP/NOISE on port ',
             String(listenPort),
-            ' — dial pins are pubkey@host:port. Default rendezvous seeds: hub.fabric.pub:7777 and relay.goon.vc:7777. ',
-            'Opt in to announce open slots (P2P_PEERING_OFFER) so peers can discover you. ',
+            ' — dial pins are pubkey@host:port. Rendezvous nodes relay for you: relay.goon.vc, hub.goon.vc, and hub.fabric.pub by default, plus any peer you mark below. ',
+            'Opt in to announce open slots (P2P_PEERING_OFFER) so peers can discover you, through those rendezvous nodes or at your public host. ',
             'Parsed game logs only leave this machine when you authorize sharing.'),
           React.createElement('div', { className: 'pr-id', style: { marginTop: 10 } },
             React.createElement('span', { className: 'pr-tag ' + (unlocked ? 'on' : 'off') }, unlocked ? 'identity unlocked' : 'identity locked'),
@@ -557,8 +562,13 @@ class Peers extends React.Component {
                 : 'peer idle'),
             React.createElement('span', { className: 'pr-tag ' + (connectedCount ? 'on' : 'off') },
               `${connectedCount} roster connected`),
-            React.createElement('span', { className: 'pr-tag ' + (rt.broadcastPeering ? 'on' : 'off') },
-              rt.broadcastPeering ? 'announcing slots' : 'announce off'),
+            React.createElement('span', {
+              className: 'pr-tag ' + (rt.broadcastPeering ? 'on' : 'off'),
+              title: Array.isArray(rt.rendezvous) && rt.rendezvous.length ? 'Rendezvous: ' + rt.rendezvous.join(', ') : 'No rendezvous peers'
+            },
+              rt.broadcastPeering
+                ? (rt.fabricAdvertiseHost ? 'announcing slots' : `announcing via ${(rt.rendezvous || []).length} rendezvous`)
+                : 'announce off'),
             React.createElement('span', { className: 'pr-tag ' + (shareActive ? 'on' : 'off') },
               shareGlobal ? 'logs → all peers' : (shareActive ? 'logs → authorized peers' : 'logs private')),
             React.createElement('span', { className: 'pr-tag ' + (rt.uplinkActive ? 'on' : 'off') },
@@ -589,7 +599,7 @@ class Peers extends React.Component {
                 React.createElement('input', {
                   type: 'text',
                   value: this.state.advertiseDraft,
-                  placeholder: 'advertise host (e.g. relay.example.com)',
+                  placeholder: 'advertise host (optional, e.g. relay.example.com)',
                   style: { flex: '2 1 200px' },
                   disabled: this.state.busy || !this.state.editable,
                   onChange: (e) => this.setState({ advertiseDraft: e.target.value })
@@ -614,8 +624,9 @@ class Peers extends React.Component {
                 React.createElement('button', {
                   type: 'button',
                   className: 'pr-btn',
-                  disabled: this.state.announceBusy || !unlocked || !(rt.fabricAdvertiseHost || this.state.advertiseDraft),
-                  title: 'Force one P2P_PEERING_OFFER now (needs advertise host + a live Fabric connection)',
+                  disabled: this.state.announceBusy || !unlocked ||
+                    !(rt.fabricAdvertiseHost || this.state.advertiseDraft || (Array.isArray(rt.rendezvous) && rt.rendezvous.length)),
+                  title: 'Force one P2P_PEERING_OFFER now (needs a rendezvous peer or advertise host, and a live Fabric connection)',
                   onClick: () => this.announcePeering()
                 }, this.state.announceBusy ? 'Announcing…' : 'Announce now')
               ),
@@ -662,7 +673,7 @@ class Peers extends React.Component {
               )))
             : (unlocked && fabricReady
               ? React.createElement('div', { className: 'pr-conns', style: { color: 'var(--kill)' } },
-                'No live Fabric sockets — chat cannot leave this machine. Use “Restore network seeds” below, then wait for hub.fabric.pub / relay.goon.vc to show connected.')
+                'No live Fabric sockets — chat cannot leave this machine. Use “Restore network seeds” below, then wait for hub.fabric.pub / hub.goon.vc / relay.goon.vc to show connected.')
               : null),
           Array.isArray(rt.meshAliases) && rt.meshAliases.length
             ? React.createElement('div', { className: 'pr-conns' },
@@ -721,6 +732,7 @@ class Peers extends React.Component {
                     p.shareLogs || shareGlobal
                       ? React.createElement('span', { className: 'pr-tag on' }, shareGlobal ? 'logs (global)' : 'logs authorized')
                       : React.createElement('span', { className: 'pr-tag off' }, 'logs not shared'),
+                    p.rendezvous ? React.createElement('span', { className: 'pr-tag on' }, 'rendezvous') : null,
                     p.enabled === false
                       ? null
                       : (p.lastError
@@ -743,7 +755,20 @@ class Peers extends React.Component {
                     shareGlobal
                       ? 'Share logs (covered by global setting)'
                       : 'Share my parsed game logs with this peer')
-                    : null
+                    : null,
+                  React.createElement('label', {
+                    className: 'share-row',
+                    onClick: (e) => e.stopPropagation(),
+                    title: 'Name this peer in your peering offers as a rendezvous: others connect to it to reach you through its relay. It still gets the usual Fabric messages.'
+                  },
+                  React.createElement('input', {
+                    type: 'checkbox',
+                    checked: !!p.rendezvous,
+                    'data-action': 'toggle-rendezvous',
+                    disabled: this.state.busy || p.enabled === false,
+                    onChange: () => this.toggleRendezvous(p)
+                  }),
+                  'Use as a rendezvous (others reach me through this peer)')
                 ),
                 React.createElement('div', { className: 'actions' },
                   React.createElement('button', {

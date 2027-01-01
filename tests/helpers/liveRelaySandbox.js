@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+require('./cleanDiscordEnv');
 const LiveRelay = require('../../services/LiveRelay');
 const { createIdentity } = require('../../functions/identity');
 

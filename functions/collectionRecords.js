@@ -7,6 +7,30 @@
 
 const { isFabricPubkey, profileHref } = require('./identityActor');
 
+/**
+ * Pages this app adds on top of Hub's collection kinds.
+ * @type {Readonly<Record<string, { label: string, collection: string }>>}
+ */
+const APP_KINDS = Object.freeze({
+  group: Object.freeze({ label: 'Group', collection: 'groups' }),
+  mission: Object.freeze({ label: 'Mission', collection: 'missions' }),
+  person: Object.freeze({ label: 'Person', collection: 'profiles' }),
+  location: Object.freeze({ label: 'Location', collection: 'locations' })
+});
+
+/**
+ * Hub collection kinds, when this install exports them.
+ * @returns {Object|null}
+ * @private
+ */
+function hubKinds () {
+  try {
+    return require('@fabric/hub/functions/collectionRecords').KINDS;
+  } catch (_) {
+    return null;
+  }
+}
+
 const KIND_LABELS = Object.freeze({
   person: 'Person',
   note: 'Note',
@@ -56,6 +80,9 @@ const ID_PREFIX = Object.freeze({
  */
 function kindLabel (kind) {
   const k = String(kind || '');
+  if (APP_KINDS[k]) return APP_KINDS[k].label;
+  const hub = hubKinds();
+  if (hub && hub[k] && hub[k].label) return hub[k].label;
   return KIND_LABELS[k] || k;
 }
 
@@ -423,6 +450,7 @@ function load (kind, rawId, ctx = {}) {
 }
 
 module.exports = {
+  APP_KINDS,
   KIND_LABELS,
   KIND_ALIASES,
   kindLabel,

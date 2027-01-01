@@ -5,8 +5,7 @@ const assert = require('node:assert');
 
 const Key = require('@fabric/core/types/key');
 const Message = require('@fabric/core/types/message');
-const coreCol = require('@fabric/core/functions/fabricMessageCollection');
-const localCol = require('../../functions/fabricMessageCollection');
+const col = require('@fabric/core/types/block').messages;
 const groupDataSync = require('../../functions/groupDataSync');
 const {
   createFabricMessageLog,
@@ -16,9 +15,8 @@ const {
 } = require('../../functions/fabricMessageLog');
 
 describe('fabricMessageCollection', () => {
-  it('re-exports the core helper', () => {
-    assert.strictEqual(localCol.createCollection, coreCol.createCollection);
-    assert.strictEqual(localCol.COLLECTION_TYPE, 'FabricMessageCollection');
+  it('uses Block.messages', () => {
+    assert.strictEqual(col.COLLECTION_TYPE, 'FabricMessageCollection');
   });
 
   it('round-trips Discord GroupDataShare packs as AMP hex and restores them', () => {
@@ -48,11 +46,11 @@ describe('fabricMessageCollection', () => {
       object: share
     })]).signWithKey(key);
 
-    const collection = localCol.createCollection();
-    assert.strictEqual(localCol.ingest(collection, msg).accepted, true);
-    const restored = localCol.fromJSON(localCol.toJSON(collection));
+    const collection = col.createCollection();
+    assert.strictEqual(col.ingest(collection, msg).accepted, true);
+    const restored = col.fromJSON(col.toJSON(collection));
     const packs = [];
-    const result = localCol.replay(restored, (ctx) => {
+    const result = col.replay(restored, (ctx) => {
       assert.strictEqual(ctx.inner.type, 'GroupDataShare');
       const sanitized = groupDataSync.sanitizeShare(ctx.inner.object);
       packs.push(sanitized);
@@ -70,7 +68,7 @@ describe('fabricMessageCollection', () => {
       type: 'GroupChange',
       object: { action: 'member.add', member: key.pubkey }
     })]).signWithKey(key);
-    const stored = localCol.ingest(localCol.createCollection(), change);
+    const stored = col.ingest(col.createCollection(), change);
     const entries = [{
       id: 'gchg-replay',
       type: 'GroupChange',
@@ -80,9 +78,9 @@ describe('fabricMessageCollection', () => {
         type: 'GroupChange'
       }
     }];
-    const fromJournal = localCol.recordsFromJournalEntries(entries);
-    const peer = localCol.createCollection();
-    assert.strictEqual(localCol.ingestMany(peer, fromJournal).accepted, 1);
+    const fromJournal = col.recordsFromJournalEntries(entries);
+    const peer = col.createCollection();
+    assert.strictEqual(col.ingestMany(peer, fromJournal).accepted, 1);
     assert.strictEqual(peer.messages[0].hash, stored.record.hash);
   });
 

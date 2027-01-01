@@ -157,13 +157,6 @@ class AppSearch extends React.Component {
             const h = { Accept: 'application/json' };
             const tok = this.props && this.props.authToken;
             if (tok) h.Authorization = 'Bearer ' + tok;
-            else {
-              try {
-                const { readStoredSiteLoginToken } = require('../functions/goonCitizenClientEnvironment');
-                const t = readStoredSiteLoginToken();
-                if (t) h.Authorization = 'Bearer ' + t;
-              } catch (_) { /* ignore */ }
-            }
             return h;
           })()
         }
@@ -231,7 +224,7 @@ class AppSearch extends React.Component {
     if (!q) {
       return React.createElement('div', { className: 'app-search-drop' },
         React.createElement('div', { className: 'app-search-hint' },
-          'Search people, notes, Discord servers, Fabric groups, missions, fleets, and chat packs on this node.')
+          'Search people, notes, Discord servers, Fabric groups, missions, fleets, ships, components, and chat packs on this node.')
       );
     }
     if (this.state.loading && !hits.length) {

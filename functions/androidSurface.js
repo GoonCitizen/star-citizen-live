@@ -38,7 +38,7 @@ function androidSurface (name) {
  * @returns {boolean}
  */
 function androidDashboardTabVisible (key) {
-  if (key === 'wallet') return androidSurface('wallet');
+  if (key === 'wallet' || key === 'treasuries') return androidSurface('wallet');
   if (key === 'documents') return androidSurface('documents');
   if (key === 'library') return androidSurface('library');
   return true;

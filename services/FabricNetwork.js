@@ -5,7 +5,8 @@
  *
  * Wire Messages:
  *   - P2P_CHAT_MESSAGE     — network-wide `global` chat (Peer auto-relays)
- *   - CONTRACT_MESSAGE     — GoonCitizen app types + per-Group Federation types
+ *   - CONTRACT_MESSAGE     — GoonCitizen app types + per-Group Federation types,
+ *                            plus core named-federation bodies (group wallets)
  *   - CONTRACT_PUBLISH     — GoonCitizen genesis + per-Group Federation genesis
  *
  * Durable outbound frames set AMP `parent` to the previous signed `Message.id`
@@ -89,6 +90,33 @@ const {
 } = peerHost;
 
 const localPeerHost = require('../functions/fabricPeerHostLocal');
+
+/** Default rendezvous nodes, in order: relay.goon.vc, hub.goon.vc, hub.fabric.pub. */
+const DEFAULT_RENDEZVOUS = Object.freeze(['relay.goon.vc:7777', 'hub.goon.vc:7777', 'hub.fabric.pub:7777']);
+
+/** Most rendezvous nodes named in one offer (sent or accepted). */
+const MAX_RENDEZVOUS = 8;
+
+/**
+ * `host:port` rendezvous list: valid Fabric addresses, deduped, at most
+ * {@link MAX_RENDEZVOUS}. Bare hosts get port 7777.
+ * @param {*} list
+ * @returns {Array<string>}
+ */
+function sanitizeRendezvousList (list) {
+  const out = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (typeof item !== 'string') continue;
+    const raw = item.trim();
+    if (!raw || raw.length > 260) continue;
+    let addr = null;
+    try { addr = normalizeFabricAddress(raw.includes(':') ? raw : `${raw}:7777`, { migrate: true }); } catch (_) { addr = null; }
+    if (!addr || out.includes(addr)) continue;
+    out.push(addr);
+    if (out.length >= MAX_RENDEZVOUS) break;
+  }
+  return out;
+}
 // Local canonicalize includes dedicated-NIC IP aliases (http pin may lag).
 const canonicalizeFabricPeerDial = localPeerHost.canonicalizeFabricPeerDial;
 
@@ -98,6 +126,8 @@ const APP_RELAY_TYPES = new Set([
   CONTRACT_BODY_TYPES.MissionBroadcast,
   CONTRACT_BODY_TYPES.MissionClaim || 'MissionClaim',
   CONTRACT_BODY_TYPES.MissionClaimDecision || 'MissionClaimDecision',
+  CONTRACT_BODY_TYPES.MissionApplication || 'MissionApplication',
+  CONTRACT_BODY_TYPES.MissionApplicationDecision || 'MissionApplicationDecision',
   CONTRACT_BODY_TYPES.SCEventBatch,
   CONTRACT_BODY_TYPES.GameStateSnapshot,
   PEER_PROFILE_TYPE,
@@ -125,13 +155,18 @@ const APP_RELAY_TYPES = new Set([
   CONTRACT_BODY_TYPES.NoteUpdate || 'NoteUpdate',
   CONTRACT_BODY_TYPES.GroupDataShare || 'GroupDataShare',
   CONTRACT_BODY_TYPES.DiscordCatalogShare || 'DiscordCatalogShare',
-  CONTRACT_BODY_TYPES.IdentityCrossSign || 'IdentityCrossSign',
-  CONTRACT_BODY_TYPES.IdentityCrossSignRevoke || 'IdentityCrossSignRevoke',
+  CONTRACT_BODY_TYPES.DelegationShare || 'DelegationShare',
   CONTRACT_BODY_TYPES.DeviceDataShare || 'DeviceDataShare',
   CONTRACT_BODY_TYPES.GroupVoiceJoin || 'GroupVoiceJoin',
   CONTRACT_BODY_TYPES.GroupVoiceLeave || 'GroupVoiceLeave',
-  CONTRACT_BODY_TYPES.GroupVoiceSpeaking || 'GroupVoiceSpeaking'
+  CONTRACT_BODY_TYPES.GroupVoiceSpeaking || 'GroupVoiceSpeaking',
+  CONTRACT_BODY_TYPES.GroupVoiceSignal || 'GroupVoiceSignal',
+  CONTRACT_BODY_TYPES.ChatSyncRequest || 'ChatSyncRequest',
+  CONTRACT_BODY_TYPES.ChatSyncReply || 'ChatSyncReply'
 ]);
+
+/** How often dropped peers are looked for. */
+const REDIAL_MS = 20000;
 
 /** True when `appType` is a known GoonCitizen / Group contract body type. */
 const isKnownAppRelayType = peerHost.createIsKnownAppRelayType(APP_RELAY_TYPES);
@@ -226,6 +261,11 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
         } else if ((appType === CONTRACT_BODY_TYPES.MissionClaimDecision || appType === 'MissionClaimDecision') &&
           typeof handlers.onMissionClaimDecision === 'function') {
           handlers.onMissionClaimDecision(object, signer, meta);
+        } else if (appType === 'MissionApplication' && typeof handlers.onMissionApplication === 'function') {
+          handlers.onMissionApplication(object, signer, meta);
+        } else if (appType === 'MissionApplicationDecision' &&
+          typeof handlers.onMissionApplicationDecision === 'function') {
+          handlers.onMissionApplicationDecision(object, signer, meta);
         } else if (appType === CONTRACT_BODY_TYPES.SCEventBatch && typeof handlers.onEventBatch === 'function') {
           handlers.onEventBatch(object, signer, meta);
         } else if (appType === CONTRACT_BODY_TYPES.GameStateSnapshot && typeof handlers.onGameStateSnapshot === 'function') {
@@ -236,6 +276,8 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
           handlers.onFleetShare(object, signer, meta);
         } else if (appType === PRESENCE_TYPE && typeof handlers.onPeerPresence === 'function') {
           handlers.onPeerPresence(object, signer, meta);
+        } else if (/^ChatSync/.test(appType || '') && typeof handlers.onChatSync === 'function') {
+          handlers.onChatSync(appType, object, signer, Object.assign({}, meta, { contract: null }));
         } else if (appType === 'DirectChat' && typeof handlers.onDirectChat === 'function') {
           handlers.onDirectChat(object, signer, meta);
         } else if (appType === CONTRACT_BODY_TYPES.GroupShare && typeof handlers.onGroupShare === 'function') {
@@ -277,10 +319,9 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
         } else if ((appType === CONTRACT_BODY_TYPES.DiscordCatalogShare || appType === 'DiscordCatalogShare') &&
           typeof handlers.onDiscordCatalogShare === 'function') {
           handlers.onDiscordCatalogShare(object, signer, meta);
-        } else if ((appType === CONTRACT_BODY_TYPES.IdentityCrossSign || appType === 'IdentityCrossSign' ||
-          appType === CONTRACT_BODY_TYPES.IdentityCrossSignRevoke || appType === 'IdentityCrossSignRevoke') &&
-          typeof handlers.onIdentityCrossSign === 'function') {
-          handlers.onIdentityCrossSign(object, signer, meta);
+        } else if ((appType === CONTRACT_BODY_TYPES.DelegationShare || appType === 'DelegationShare') &&
+          typeof handlers.onDelegationShare === 'function') {
+          handlers.onDelegationShare(object, signer, meta);
         } else if ((appType === CONTRACT_BODY_TYPES.DeviceDataShare || appType === 'DeviceDataShare') &&
           typeof handlers.onDeviceDataShare === 'function') {
           handlers.onDeviceDataShare(object, signer, meta);
@@ -288,10 +329,37 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
         return;
       }
 
-      if ((appType === CONTRACT_BODY_TYPES.IdentityCrossSign || appType === 'IdentityCrossSign' ||
-        appType === CONTRACT_BODY_TYPES.IdentityCrossSignRevoke || appType === 'IdentityCrossSignRevoke') &&
-        typeof handlers.onIdentityCrossSign === 'function') {
-        handlers.onIdentityCrossSign(object, signer, meta);
+      if ((appType === CONTRACT_BODY_TYPES.DelegationShare || appType === 'DelegationShare') &&
+        typeof handlers.onDelegationShare === 'function') {
+        handlers.onDelegationShare(object, signer, meta);
+        return;
+      }
+
+      // Named-federation messages (group wallets): namespace = federation id,
+      // trusted only by the verified frame author.
+      if (require('@fabric/core/types/federation').isMessage(body)) {
+        if (ev.signer && typeof handlers.onFederationMessage === 'function') {
+          handlers.onFederationMessage(body, ev.signer, meta);
+        }
+        return;
+      }
+
+      // Market fraud proofs are self-verifying bundles (core `types/witness`):
+      // namespace-independent, local reputation only.
+      if (appType === 'FraudProof' && typeof handlers.onFraudProof === 'function') {
+        handlers.onFraudProof(object, signer, meta);
+        return;
+      }
+      if ((appType === 'AvailabilityChallenge') && typeof handlers.onAvailabilityChallenge === 'function') {
+        handlers.onAvailabilityChallenge(object, signer, meta);
+        return;
+      }
+      if (typeof appType === 'string' && appType.startsWith('Channel') && typeof handlers.onChannelMessage === 'function') {
+        handlers.onChannelMessage(object, signer, meta);
+        return;
+      }
+      if (appType === 'WatchtowerAppointment' && typeof handlers.onWatchtowerAppointment === 'function') {
+        handlers.onWatchtowerAppointment(object, signer, meta);
         return;
       }
 
@@ -302,6 +370,8 @@ function attachAppHandlers (peer, handlers = {}, _opts = {}) {
 
       if (groupVoice.isVoiceType(appType) && typeof handlers.onGroupVoice === 'function') {
         handlers.onGroupVoice(appType, object, signer, meta);
+      } else if (/^ChatSync/.test(appType || '') && typeof handlers.onChatSync === 'function') {
+        handlers.onChatSync(appType, object, signer, meta);
       } else if (appType === CONTRACT_BODY_TYPES.GroupChat && typeof handlers.onGroupChat === 'function') {
         handlers.onGroupChat(object, signer, meta);
       } else if ((appType === CONTRACT_BODY_TYPES.MessageReceipt || appType === 'MessageReceipt') &&
@@ -408,6 +478,10 @@ class FabricNetwork extends EventEmitter {
       advertiseHost: null,
       ownHosts: null,
       broadcastPeering: false,
+      // Rendezvous nodes (host:port) named in our peering offers: peers we keep
+      // sessions with that relay mesh messages, so a node without a public host
+      // can still be announced and reached through them.
+      rendezvous: DEFAULT_RENDEZVOUS.slice(),
       messageLog: null,
       messageLogCapacity: undefined
     }, settings);
@@ -418,6 +492,7 @@ class FabricNetwork extends EventEmitter {
     /** Locally known group Federation contract ids. */
     /** @type {Set} */
     this._groupContractIds = new Set();
+    this._redials = new Map();
     this._slotFillTimer = null;
     this._lastPeeringOfferAt = 0;
     this._outboundMessageTip = null;
@@ -430,6 +505,8 @@ class FabricNetwork extends EventEmitter {
   static get DEFAULT_SEEDS () { return DEFAULT_SEEDS.slice(); }
   static isNetworkHubAddress (v) { return isNetworkHubAddress(v); }
   static isLoopbackFabricAddress (v) { return isLoopbackFabricAddress(v); }
+  static sanitizeRendezvousList (list) { return sanitizeRendezvousList(list); }
+  static get DEFAULT_RENDEZVOUS () { return DEFAULT_RENDEZVOUS; }
   static isSelfFabricAddress (v, listenPort, opts) { return isSelfFabricAddress(v, listenPort, opts); }
   static collectOwnFabricHosts (opts) { return collectOwnFabricHosts(opts); }
   static canonicalizeFabricPeerDial (v, listenPort, opts) {
@@ -492,18 +569,43 @@ class FabricNetwork extends EventEmitter {
           this.emit('warning', `connect ${addr}: ${(e && e.message) || e}`);
         }
       }
-      // Re-dial network hubs that dropped (star gossip depends on them).
-      for (const addr of list) {
-        if (!isNetworkHubAddress(addr)) continue;
-        const connected = Object.keys(this._peer.connections || {})
-          .some((id) => FabricNetwork.connectionMatchesAddress(id, addr));
-        if (connected) continue;
-        try {
-          this._peer._upsertPeerRegistry(addr, { address: addr });
-          this._peer._connect(addr);
-        } catch (e) {
-          this.emit('warning', `reconnect hub ${addr}: ${(e && e.message) || e}`);
-        }
+      this.redialPeers({ now: true });
+    }
+  }
+
+  /** Is this configured peer connected, by its address or by the player behind it? */
+  _isPeerConnected (address) {
+    const ids = this._peer._addressToId || {};
+    const known = ids[address];
+    return Object.keys(this._peer.connections || {}).some((id) => (
+      FabricNetwork.connectionMatchesAddress(id, address) || (known && ids[id] === known)
+    ));
+  }
+
+  /**
+   * Dial configured peers whose connection dropped. Each failed try doubles the
+   * wait, up to two minutes; `now` tries the network hubs without waiting.
+   * @param {Object} [opts]
+   * @param {boolean} [opts.now]
+   */
+  redialPeers (opts = {}) {
+    const peer = this._peer;
+    if (!peer || typeof peer._connect !== 'function') return;
+    const time = Date.now();
+    for (const address of this.settings.peers || []) {
+      if (this._isPeerConnected(address)) {
+        this._redials.delete(address);
+        continue;
+      }
+      if (peer._outboundDialTargets && peer._outboundDialTargets.has(address)) continue;
+      const row = this._redials.get(address) || { tries: 0, at: 0 };
+      if (opts.now ? !isNetworkHubAddress(address) : time < row.at) continue;
+      this._redials.set(address, { tries: row.tries + 1, at: time + Math.min(120000, REDIAL_MS * 2 ** row.tries) });
+      try {
+        peer._upsertPeerRegistry(address, { address });
+        peer._connect(address);
+      } catch (e) {
+        this.emit('warning', `reconnect ${address}: ${(e && e.message) || e}`);
       }
     }
   }
@@ -597,15 +699,16 @@ class FabricNetwork extends EventEmitter {
       || (this._peer && this._peer.key)
       || (this._identity ? keyFromIdentity(this._identity) : null);
     if (!key) throw new Error('signing key required (unlock identity)');
-    const wireBody = typeof body === 'string' ? body : JSON.stringify(body);
-    const msg = Message.fromVector([vectorType, wireBody]);
-    const parentLib = require('../functions/fabricMessageParent');
+    // Peers drop JSON bodies of these types; they travel as typed fields.
+    const msg = Message.LEGACY_BODY_TYPES.includes(Message.canonicalTypeName(vectorType))
+      ? Message.fromLegacyBody(vectorType, typeof body === 'string' ? JSON.parse(body) : body)
+      : Message.fromVector([vectorType, typeof body === 'string' ? body : JSON.stringify(body)]);
     const skip = opts.chain === false || FabricNetwork.skipsParentChain(vectorType);
     let parent = opts.parent;
     if (parent == null && !skip) {
-      parent = this._outboundMessageTip || parentLib.ZERO_PARENT;
+      parent = this._outboundMessageTip || Message.ZERO_PARENT;
     }
-    if (parent != null) parentLib.setMessageParent(msg, parent);
+    if (parent != null) Message.setMessageParent(msg, parent);
     msg.signWithKey(key);
     if (!skip) this._outboundMessageTip = msg.id;
     return msg;
@@ -714,27 +817,21 @@ class FabricNetwork extends EventEmitter {
   }
 
   /**
-   * Encode a signed Message as opaque fabric:&lt;payload&gt; (base64 body by default, or hex).
+   * Encode a signed Message as a `fabric:` share.
    * @param {object} message
-   * @param {Object} [opts]
-   * @param {string} [opts.encoding] `'base64'` (default) or `'hex'`
-   * @returns {{ message: object, buffer: Buffer, messageHex: string, messageBase64: string, protocolUrl: string, protocolUrlHex: string, protocolUrlBase64: string }}
+   * @returns {{ message: object, buffer: Buffer, messageHex: string, protocolUrl: string }}
    */
-  encodeOpaqueMessage (message, opts = {}) {
-    const { buildOpaqueFabricUrl, normalizeOpaqueShareEncoding } = require('../functions/groupShareMessage');
+  encodeOpaqueMessage (message) {
+    const { buildOpaqueFabricUrl } = require('../functions/groupShareMessage');
     if (!message || typeof message.toBuffer !== 'function') {
       throw new Error('Fabric Message required');
     }
     const buffer = message.toBuffer();
-    const encoding = normalizeOpaqueShareEncoding(opts.encoding);
     return {
       message,
       buffer,
       messageHex: buffer.toString('hex'),
-      messageBase64: buffer.toString('base64'),
-      protocolUrl: buildOpaqueFabricUrl(buffer, { encoding }),
-      protocolUrlHex: buildOpaqueFabricUrl(buffer, { encoding: 'hex' }),
-      protocolUrlBase64: buildOpaqueFabricUrl(buffer, { encoding: 'base64' })
+      protocolUrl: buildOpaqueFabricUrl(buffer)
     };
   }
 
@@ -757,8 +854,10 @@ class FabricNetwork extends EventEmitter {
   async _startInner () {
     const Peer = require('@fabric/core/types/peer');
     const { masterKeyFromIdentity } = require('../functions/identity');
-    // Peer derives FABRIC_KEY_DERIVATION_PATH from the HD master xprv.
+    // Peer derives the account's Fabric identity key (m/44'/F'/n'/0/0) from
+    // the HD master xprv, the account index, and the network.
     const master = masterKeyFromIdentity(this._identity);
+    const account = Number.isInteger(this._identity.account) ? this._identity.account : 0;
 
     const peersDb = this.settings.peersDb != null
       ? this.settings.peersDb
@@ -776,7 +875,8 @@ class FabricNetwork extends EventEmitter {
       networking: this.settings.networking !== false,
       reconnectToKnownPeers: this.settings.reconnectToKnownPeers === true,
       listenPortAttempts: this.settings.listenPortAttempts || 20,
-      key: { xprv: master.xprv },
+      key: { xprv: master.xprv, account },
+      network: this._identity.network || 'regtest',
       upnp: false,
       constraints: {
         peers: { max: maxPeers }
@@ -840,6 +940,14 @@ class FabricNetwork extends EventEmitter {
         this.emit('missionClaimDecision', { object, source, meta });
         this._forward('onMissionClaimDecision', object, source, meta);
       },
+      onMissionApplication: (object, source, meta) => {
+        this.emit('missionApplication', { object, source, meta });
+        this._forward('onMissionApplication', object, source, meta);
+      },
+      onMissionApplicationDecision: (object, source, meta) => {
+        this.emit('missionApplicationDecision', { object, source, meta });
+        this._forward('onMissionApplicationDecision', object, source, meta);
+      },
       onEventBatch: (object, source, meta) => {
         this.emit('eventBatch', { object, source, meta });
         this._forward('onEventBatch', object, source, meta);
@@ -890,6 +998,9 @@ class FabricNetwork extends EventEmitter {
         this.emit('groupVoice', { type, object, source, meta });
         this._forward('onGroupVoice', type, object, source, meta);
       },
+      onChatSync: (type, object, source, meta) => {
+        this._forward('onChatSync', type, object, source, meta);
+      },
       onMessageReceipt: (object, source, meta) => {
         this.emit('messageReceipt', { object, source, meta });
         this._forward('onMessageReceipt', object, source, meta);
@@ -934,13 +1045,16 @@ class FabricNetwork extends EventEmitter {
         this.emit('federationInviteResponse', { object, source, meta });
         this._forward('onFederationInviteResponse', object, source, meta);
       },
-      onIdentityCrossSign: (object, source, meta) => {
-        this.emit('identityCrossSign', { object, source, meta });
-        this._forward('onIdentityCrossSign', object, source, meta);
+      onDelegationShare: (object, source, meta) => {
+        this.emit('delegationShare', { object, source, meta });
+        this._forward('onDelegationShare', object, source, meta);
       },
       onDeviceDataShare: (object, source, meta) => {
         this.emit('deviceDataShare', { object, source, meta });
         this._forward('onDeviceDataShare', object, source, meta);
+      },
+      onFederationMessage: (body, signer, meta) => {
+        this._forward('onFederationMessage', body, signer, meta);
       },
       onInventoryRequest: (ev) => {
         this.emit('inventoryRequest', ev);
@@ -992,12 +1106,13 @@ class FabricNetwork extends EventEmitter {
     if (this._slotFillTimer) return;
     this._slotFillTimer = setInterval(() => {
       try {
+        this.redialPeers();
         this.fillPeerSlots();
         this.maybePublishPeeringOffer();
       } catch (e) {
         this.emit('warning', `slot fill: ${(e && e.message) || e}`);
       }
-    }, 20000);
+    }, REDIAL_MS);
     if (this._slotFillTimer.unref) this._slotFillTimer.unref();
   }
 
@@ -1137,6 +1252,27 @@ class FabricNetwork extends EventEmitter {
         } catch (_) { /* ignore */ }
       }
     }
+    // An offer without a direct address names rendezvous nodes instead:
+    // connect to one so the announcer is reachable through its relay.
+    let via = 'direct';
+    if (!addrs.length && object.rendezvous && Array.isArray(object.rendezvous.hubs)) {
+      const connected = new Set(Object.keys((this._peer && this._peer.connections) || {}));
+      const hubs = sanitizeRendezvousList(object.rendezvous.hubs)
+        .map((addr) => this._canonicalizeDial(addr))
+        .filter(Boolean)
+        .filter((addr) => !isLoopbackFabricAddress(addr) || this.settings.allowLoopbackDiscovery);
+      const shared = hubs.some((addr) => [...connected].some((c) => FabricNetwork.connectionMatchesAddress(c, addr)));
+      if (!shared) {
+        for (const addr of hubs.slice(0, 2)) {
+          const parts = splitFabricHostPort(addr);
+          if (!parts.host || parts.port == null) continue;
+          if (this._peer && typeof this._peer._enqueuePeeringCandidate === 'function') {
+            try { this._peer._enqueuePeeringCandidate(parts.host, parts.port, {}); } catch (_) { /* ignore */ }
+          }
+        }
+      }
+      if (hubs.length) { addrs.push(...hubs); via = 'rendezvous'; }
+    }
     this.fillPeerSlots();
     if (addrs.length) {
       logFabricPeer(kind, addrs.join(', '));
@@ -1145,7 +1281,8 @@ class FabricNetwork extends EventEmitter {
         kind,
         origin: ev && ev.origin,
         pubkey: offerPubkey,
-        peering: object.peering ? String(object.peering).trim() : null
+        peering: object.peering ? String(object.peering).trim() : null,
+        via
       };
       this.emit('peeringCandidate', payload);
       this._forward('onPeeringCandidate', payload);
@@ -1213,18 +1350,23 @@ class FabricNetwork extends EventEmitter {
   }
 
   /**
-   * When under capacity and advertise host + opt-in broadcast are set, publish
-   * P2P_PEERING_OFFER so hubs / peers can gossip this node into open slots.
+   * When under capacity and opt-in broadcast is on, publish P2P_PEERING_OFFER
+   * so hubs / peers can gossip this node into open slots. With a public
+   * advertise host the offer carries it (dial directly); without one it names
+   * only the rendezvous nodes this node holds sessions with, and receivers
+   * connect to one of those to reach it through the mesh relay.
    * @param {Object} [opts]
-   * @param {boolean} [opts.force] Skip throttle; still requires advertise host.
-   *   When force=true, skips broadcastPeering gate (Announce now).
+   * @param {boolean} [opts.force] Skip throttle and the broadcastPeering gate
+   *   (Announce now). Still needs a public host or a rendezvous node.
    */
   maybePublishPeeringOffer (opts = {}) {
     if (!this.ready) return null;
-    const host = this.settings.advertiseHost
+    let host = this.settings.advertiseHost
       ? String(this.settings.advertiseHost).trim()
       : '';
-    if (!host || isLoopbackFabricAddress(`${host}:1`)) return null;
+    if (host && isLoopbackFabricAddress(`${host}:1`)) host = '';
+    const rendezvous = this.rendezvousNodes();
+    if (!host && !rendezvous.length) return null;
     if (!opts.force && this.settings.broadcastPeering !== true) return null;
     const connCount = Object.keys(this._peer.connections || {}).length;
     const maxPeers = Number(this.settings.maxPeers) > 0
@@ -1238,23 +1380,21 @@ class FabricNetwork extends EventEmitter {
     const pubkey = this._identity && this._identity.pubkey
       ? String(this._identity.pubkey).trim().toLowerCase()
       : '';
-    const dial = peeringInfoForGoonCitizen({
-      pubkey,
-      advertiseHost: host,
-      listenPort: port
-    });
+    const dial = host
+      ? peeringInfoForGoonCitizen({ pubkey, advertiseHost: host, listenPort: port })
+      : { string: null };
+    const object = {
+      slots: Math.max(1, maxPeers - connCount),
+      transport: 'fabric',
+      pubkey: pubkey || undefined,
+      peering: dial.string || undefined,
+      rendezvous: { hubs: rendezvous }
+    };
+    if (host) Object.assign(object, { host, port });
     const payload = {
       type: 'P2P_PEERING_OFFER',
       actor: { id: pubkey || (this._identity && this._identity.pubkey) },
-      object: {
-        slots: Math.max(1, maxPeers - connCount),
-        transport: 'fabric',
-        host,
-        port,
-        pubkey: pubkey || undefined,
-        peering: dial.string || undefined,
-        rendezvous: { hubs: DEFAULT_SEEDS.slice() }
-      }
+      object
     };
     try {
       return this._signAndRelay('P2P_PEERING_OFFER', payload);
@@ -1279,6 +1419,21 @@ class FabricNetwork extends EventEmitter {
 
   setBroadcastPeering (on) {
     this.settings.broadcastPeering = on === true;
+  }
+
+  /**
+   * Rendezvous nodes for our offers (`host:port`): the default hubs plus any
+   * roster peer marked as a rendezvous.
+   * @param {Array<string>} list
+   */
+  setRendezvous (list) {
+    this.settings.rendezvous = sanitizeRendezvousList(list);
+  }
+
+  /** @returns {Array<string>} rendezvous nodes named in offers (never loopback) */
+  rendezvousNodes () {
+    return sanitizeRendezvousList(this.settings.rendezvous)
+      .filter((addr) => !isLoopbackFabricAddress(addr));
   }
 
   async stop () {
@@ -1423,17 +1578,17 @@ class FabricNetwork extends EventEmitter {
   }
 
   /**
-   * Gossip an IdentityCrossSign / IdentityCrossSignRevoke under GoonCitizen.
-   * @param {Object} payload verified-ready body from signCrossSign
+   * Relay one identity grant or revoke frame under GoonCitizen.
+   * @param {Object} payload
+   * @param {string} payload.frame `fabric:` `DELEGATION_GRANT` or `DELEGATION_REVOKE`
    */
-  publishIdentityCrossSign (payload) {
-    const type = (payload && (payload.type || payload['@type'])) ||
-      CONTRACT_BODY_TYPES.IdentityCrossSign || 'IdentityCrossSign';
-    return this._publishContractMessage(gooncitizenContractId(), type, Object.assign({}, payload));
+  publishDelegationShare (payload) {
+    const type = CONTRACT_BODY_TYPES.DelegationShare || 'DelegationShare';
+    return this._publishContractMessage(gooncitizenContractId(), type, { frame: String((payload && payload.frame) || '') });
   }
 
   /**
-   * Gossip a cluster-gated account snapshot after device-link.
+   * Gossip a cluster-gated account snapshot to linked signers.
    * @param {Object} payload DeviceDataShare fields
    */
   publishDeviceDataShare (payload) {
@@ -1533,6 +1688,14 @@ class FabricNetwork extends EventEmitter {
     return this._publishContractMessage(gooncitizenContractId(), type, Object.assign({}, payload));
   }
 
+  publishMissionApplication (payload) {
+    return this._publishContractMessage(gooncitizenContractId(), 'MissionApplication', Object.assign({}, payload));
+  }
+
+  publishMissionApplicationDecision (payload) {
+    return this._publishContractMessage(gooncitizenContractId(), 'MissionApplicationDecision', Object.assign({}, payload));
+  }
+
   /**
    * Discord bot coordination — inbound user request (GoonCitizen namespace).
    * @param {Object} payload DiscordRequest object
@@ -1612,15 +1775,25 @@ class FabricNetwork extends EventEmitter {
   }
 
   /**
-   * Ephemeral group voice presence (Join / Leave / Speaking). Not journaled.
+   * Ephemeral group voice: presence, and call setup sealed to one member. Not journaled.
    * @param {string} contractId
-   * @param {string} type GroupVoiceJoin | GroupVoiceLeave | GroupVoiceSpeaking
+   * @param {string} type GroupVoiceJoin | GroupVoiceLeave | GroupVoiceSpeaking | GroupVoiceSignal
    * @param {Object} payload
    */
   publishGroupVoice (contractId, type, payload) {
     const name = String(type || groupVoice.JOIN);
     if (!groupVoice.isVoiceType(name)) throw new Error('unknown group voice type');
     return this._publishContractMessage(contractId, name, Object.assign({ type: name, '@type': name }, payload || {}));
+  }
+
+  /**
+   * Chat catch-up request or reply. Not journaled.
+   * @param {string|null} contractId group contract; null: direct messages
+   * @param {string} type ChatSyncRequest | ChatSyncReply
+   * @param {Object} payload
+   */
+  publishChatSync (contractId, type, payload) {
+    return this._publishContractMessage(contractId || gooncitizenContractId(), type, Object.assign({ type, '@type': type }, payload));
   }
 
   /**
@@ -1775,7 +1948,7 @@ class FabricNetwork extends EventEmitter {
     const pubkey = this._identity && this._identity.pubkey;
     if (!pubkey) throw new Error('identity required');
     if (!Array.isArray(messages) || !messages.length) throw new Error('at least one message is required');
-    const { buildContractProposalPayload } = require('@fabric/core/functions/contractProposal');
+    const { buildContractProposalPayload } = require('@fabric/core/types/contract').proposal;
     const payload = buildContractProposalPayload({
       contractId: gooncitizenContractId(),
       parentChainRoot: opts.parentChainRoot || null,
@@ -1842,10 +2015,10 @@ class FabricNetwork extends EventEmitter {
     if (!buf.length) return 0;
     const documentId = String(opts.documentId || '').trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(documentId)) return 0;
-    const manifest = require('@fabric/core/functions/documentBlobManifest');
+    const Document = require('@fabric/core/types/document');
     const key = this._peer && this._peer.key;
     if (!key) return 0;
-    const split = manifest.splitBlobs(buf, opts.chunkBytes, documentId);
+    const split = Document.split(buf, opts.chunkBytes, documentId);
     let wrote = 0;
     for (const b of split.blobs) {
       const fileObj = {
@@ -1886,6 +2059,44 @@ class FabricNetwork extends EventEmitter {
     return wrote;
   }
 
+  /**
+   * Publish a market artifact (`AvailabilityCommitment` / `AvailabilityResponse`
+   * / `FraudProof`) under the Fabric document-market namespace shared with Hub
+   * `services/challenge.js` (`SHA256('fabric-document-market')`).
+   * @param {string} type
+   * @param {object} object
+   */
+  publishMarketArtifact (type, object, opts = {}) {
+    return this._publishContractMessage(FabricNetwork.MARKET_CONTRACT_ID, type, object, opts);
+  }
+
+  /**
+   * File a signed `WatchtowerAppointment` with peered Fabric nodes under the
+   * watchtower contract (`sha256('fabric-watchtower')`).
+   * @param {object} appointment
+   * @param {object} [opts]
+   * @returns {object} signed Message
+   */
+  publishWatchtowerAppointment (appointment, opts = {}) {
+    const Watchtower = require('@fabric/core/services/watchtower');
+    return this._publishContractMessage(Watchtower.CONTRACT_ID, 'WatchtowerAppointment', appointment, opts);
+  }
+
+  /**
+   * Sign and relay a named-federation body (`@fabric/core` `Federation`
+   * message builders) as-is, so Hub and Passport members read the same frame.
+   * Signed even when the peer is down (relayed once it is up via sync).
+   * @param {Object} body Federation message (`contract` = federation id)
+   * @param {Object} [opts]
+   * @returns {Object} signed Message
+   */
+  publishFederationMessage (body, opts = {}) {
+    if (!body || !body.contract || body.contract !== body.federationId) {
+      throw new Error('federation message needs contract = federationId');
+    }
+    return this._signAndRelay(OUTER.CONTRACT_MESSAGE, body, opts);
+  }
+
   _publishContractMessage (contractId, type, object, opts = {}) {
     const pubkey = this._identity && this._identity.pubkey;
     if (!pubkey) throw new Error('identity required');
@@ -1906,6 +2117,7 @@ class FabricNetwork extends EventEmitter {
 }
 
 FabricNetwork.APP_RELAY_TYPES = APP_RELAY_TYPES;
+FabricNetwork.MARKET_CONTRACT_ID = require('crypto').createHash('sha256').update('fabric-document-market').digest('hex');
 FabricNetwork.PARENT_CHAIN_SKIP = PARENT_CHAIN_SKIP;
 FabricNetwork.skipsParentChain = function skipsParentChain (type) {
   return PARENT_CHAIN_SKIP.has(String(type || ''));

@@ -2,8 +2,8 @@
   "type": "GoonCitizenShipCatalog",
   "version": 2,
   "source": "https://api.star-citizen.wiki/api/vehicles",
-  "generatedAt": "2026-07-29T23:42:18.551Z",
-  "count": 295,
+  "generatedAt": "2026-12-29T12:36:42.417Z",
+  "count": 325,
   "ships": [
     {
       "slug": "orig-100i",
@@ -471,6 +471,24 @@
       "isSpaceship": false
     },
     {
+      "slug": "argo-atls-geo-ikti-ntls",
+      "name": "Argo ATLS IKTI Akuma",
+      "manufacturer": "Unknown",
+      "codes": [
+        "UNKN"
+      ],
+      "className": "ARGO_ATLS_GEO_IKTI_NTLS",
+      "aliases": [
+        "argo-atls-ikti-akuma"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": false
+    },
+    {
       "slug": "argo-atls-ikti-argos",
       "name": "Argo ATLS IKTI Rad",
       "manufacturer": "Banu Souli",
@@ -556,7 +574,7 @@
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "ground",
+      "type": "Ground",
       "size": "Medium",
       "isSpaceship": false
     },
@@ -574,7 +592,7 @@
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "ground",
+      "type": "Ground",
       "size": "Medium",
       "isSpaceship": false
     },
@@ -592,7 +610,7 @@
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "ground",
+      "type": "Ground",
       "size": "Medium",
       "isSpaceship": false
     },
@@ -628,7 +646,7 @@
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "ground",
+      "type": "Ground",
       "size": "Medium",
       "isSpaceship": false
     },
@@ -831,24 +849,6 @@
       "isSpaceship": true
     },
     {
-      "slug": "anvl-ballista",
-      "name": "Ballista",
-      "manufacturer": "Anvil Aerospace",
-      "codes": [
-        "ANVL"
-      ],
-      "className": "ANVL_Ballista",
-      "aliases": [
-        "ballista"
-      ],
-      "sources": [
-        "star-citizen-wiki"
-      ],
-      "type": "Combat",
-      "size": "vehicle",
-      "isSpaceship": false
-    },
-    {
       "slug": "anvl-ballista-dunestalker",
       "name": "Ballista Dunestalker",
       "manufacturer": "Anvil Aerospace",
@@ -898,8 +898,8 @@
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": null,
-      "size": null,
+      "type": "Combat",
+      "size": "Small",
       "isSpaceship": true
     },
     {
@@ -1055,6 +1055,7 @@
       ],
       "className": "ANVL_Carrack",
       "aliases": [
+        "anvl-carrack-bis2950",
         "carrack"
       ],
       "sources": [
@@ -1137,24 +1138,6 @@
       "isSpaceship": true
     },
     {
-      "slug": "anvl-centurion",
-      "name": "Centurion",
-      "manufacturer": "Anvil Aerospace",
-      "codes": [
-        "ANVL"
-      ],
-      "className": "ANVL_Centurion",
-      "aliases": [
-        "centurion"
-      ],
-      "sources": [
-        "star-citizen-wiki"
-      ],
-      "type": "Combat",
-      "size": "vehicle",
-      "isSpaceship": false
-    },
-    {
       "slug": "drak-clipper",
       "name": "Clipper",
       "manufacturer": "Drake Interplanetary",
@@ -1209,6 +1192,25 @@
       "isSpaceship": true
     },
     {
+      "slug": "drak-command-module-collector-industrial",
+      "name": "Command Module",
+      "manufacturer": "Drake Interplanetary",
+      "codes": [
+        "DRAK"
+      ],
+      "className": "DRAK_Command_Module_Collector_Industrial",
+      "aliases": [
+        "command-module",
+        "drak-command-module"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": true
+    },
+    {
       "slug": "rsi-constellation-andromeda",
       "name": "Constellation Andromeda",
       "manufacturer": "Roberts Space Industries",
@@ -1245,20 +1247,148 @@
       "isSpaceship": true
     },
     {
+      "slug": "rsi-constellation-andromeda-gs",
+      "name": "Constellation Mk IV Andromeda",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Constellation_Andromeda_GS",
+      "aliases": [
+        "constellation-mk-iv-andromeda"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Multi-Role",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-constellation-aquila-gs",
+      "name": "Constellation Mk IV Aquila",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Constellation_Aquila_GS",
+      "aliases": [
+        "constellation-mk-iv-aquila"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Exploration",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
       "slug": "rsi-constellation-phoenix",
-      "name": "Constellation Phoenix",
+      "name": "Constellation Mk IV Phoenix",
       "manufacturer": "Roberts Space Industries",
       "codes": [
         "RSI"
       ],
       "className": "RSI_Constellation_Phoenix",
       "aliases": [
+        "constellation-mk-iv-phoenix",
         "constellation-phoenix"
       ],
       "sources": [
         "star-citizen-wiki"
       ],
       "type": "Exploration",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-constellation-phoenix-gs",
+      "name": "Constellation Mk IV Phoenix",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Constellation_Phoenix_GS",
+      "aliases": [
+        "constellation-mk-iv-phoenix"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Exploration",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-constellation-taurus",
+      "name": "Constellation Mk IV Taurus",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Constellation_Taurus",
+      "aliases": [
+        "constellation-mk-iv-taurus",
+        "constellation-taurus"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Transporter",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-constellation-taurus-gs",
+      "name": "Constellation Mk IV Taurus",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Constellation_Taurus_GS",
+      "aliases": [
+        "constellation-mk-iv-taurus"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Transporter",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-constellation-taurus-gs-military",
+      "name": "Constellation Mk IV Taurus Wikelo War Special",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Constellation_Taurus_GS_Military",
+      "aliases": [
+        "constellation-mk-iv-taurus-wikelo-war-special"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-constellation-mk5-centaurus",
+      "name": "Constellation Mk V Centaurus",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Constellation_Mk5_Centaurus",
+      "aliases": [
+        "constellation-mk-v-centaurus"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Multi-Role",
       "size": "Large",
       "isSpaceship": true
     },
@@ -1277,24 +1407,6 @@
         "star-citizen-wiki"
       ],
       "type": "Exploration",
-      "size": "Large",
-      "isSpaceship": true
-    },
-    {
-      "slug": "rsi-constellation-taurus",
-      "name": "Constellation Taurus",
-      "manufacturer": "Roberts Space Industries",
-      "codes": [
-        "RSI"
-      ],
-      "className": "RSI_Constellation_Taurus",
-      "aliases": [
-        "constellation-taurus"
-      ],
-      "sources": [
-        "star-citizen-wiki"
-      ],
-      "type": "Transporter",
       "size": "Large",
       "isSpaceship": true
     },
@@ -1343,7 +1455,8 @@
       ],
       "className": "DRAK_Corsair_Exec_Military",
       "aliases": [
-        "corsair-pyam-exec"
+        "corsair-pyam-exec",
+        "drak-corsair-exec-stealthindustrial"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -1361,7 +1474,8 @@
       ],
       "className": "DRAK_Corsair_Exec_StealthIndustrial",
       "aliases": [
-        "corsair-pyam-exec"
+        "corsair-pyam-exec",
+        "drak-corsair-exec-military"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -1397,7 +1511,8 @@
       ],
       "className": "DRAK_Cutlass_Black",
       "aliases": [
-        "cutlass-black"
+        "cutlass-black",
+        "drak-cutlass-black-bis2950"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -1433,7 +1548,8 @@
       ],
       "className": "DRAK_Cutlass_Black_Exec_Stealth",
       "aliases": [
-        "cutlass-black-pyam-exec"
+        "cutlass-black-pyam-exec",
+        "drak-cutlass-black-exec-military"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -1451,7 +1567,8 @@
       ],
       "className": "DRAK_Cutlass_Black_Exec_Military",
       "aliases": [
-        "cutlass-black-pyam-exec"
+        "cutlass-black-pyam-exec",
+        "drak-cutlass-black-exec-stealth"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -1469,7 +1586,8 @@
       ],
       "className": "DRAK_Cutlass_Blue",
       "aliases": [
-        "cutlass-blue"
+        "cutlass-blue",
+        "drak-cutlass-blue-bis2950"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -1497,15 +1615,16 @@
       "isSpaceship": true
     },
     {
-      "slug": "drak-cutlass-red-bis2950",
+      "slug": "drak-cutlass-red",
       "name": "Cutlass Red",
       "manufacturer": "Drake Interplanetary",
       "codes": [
         "DRAK"
       ],
-      "className": "DRAK_Cutlass_Red_BIS2950",
+      "className": "DRAK_Cutlass_Red",
       "aliases": [
-        "cutlass-red"
+        "cutlass-red",
+        "drak-cutlass-red-bis2950"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -1515,13 +1634,13 @@
       "isSpaceship": true
     },
     {
-      "slug": "drak-cutlass-red",
+      "slug": "drak-cutlass-red-bis2950",
       "name": "Cutlass Red",
       "manufacturer": "Drake Interplanetary",
       "codes": [
         "DRAK"
       ],
-      "className": "DRAK_Cutlass_Red",
+      "className": "DRAK_Cutlass_Red_BIS2950",
       "aliases": [
         "cutlass-red"
       ],
@@ -1786,14 +1905,15 @@
       "isSpaceship": false
     },
     {
-      "slug": "aegs-eclipse-bis2950",
+      "slug": "aegs-eclipse",
       "name": "Eclipse",
       "manufacturer": "Aegis Dynamics",
       "codes": [
         "AEGS"
       ],
-      "className": "AEGS_Eclipse_BIS2950",
+      "className": "AEGS_Eclipse",
       "aliases": [
+        "aegs-eclipse-bis2950",
         "eclipse"
       ],
       "sources": [
@@ -1804,14 +1924,15 @@
       "isSpaceship": true
     },
     {
-      "slug": "aegs-eclipse",
+      "slug": "aegs-eclipse-bis2950",
       "name": "Eclipse",
       "manufacturer": "Aegis Dynamics",
       "codes": [
         "AEGS"
       ],
-      "className": "AEGS_Eclipse",
+      "className": "AEGS_Eclipse_BIS2950",
       "aliases": [
+        "aegs-eclipse",
         "eclipse"
       ],
       "sources": [
@@ -2101,6 +2222,7 @@
       ],
       "className": "ANVL_Lightning_F8C",
       "aliases": [
+        "anvl-lightning-f8c-plat",
         "f8c-lightning"
       ],
       "sources": [
@@ -2119,6 +2241,7 @@
       ],
       "className": "ANVL_Lightning_F8C_Plat",
       "aliases": [
+        "anvl-lightning-f8c",
         "f8c-lightning"
       ],
       "sources": [
@@ -2155,6 +2278,7 @@
       ],
       "className": "ANVL_Lightning_F8C_Exec_Stealth",
       "aliases": [
+        "anvl-lightning-f8c-exec-military",
         "f8c-lightning-pyam-exec"
       ],
       "sources": [
@@ -2173,6 +2297,7 @@
       ],
       "className": "ANVL_Lightning_F8C_Exec_Military",
       "aliases": [
+        "anvl-lightning-f8c-exec-stealth",
         "f8c-lightning-pyam-exec"
       ],
       "sources": [
@@ -2270,6 +2395,60 @@
       ],
       "type": "Combat",
       "size": "snub",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-galaxy",
+      "name": "Galaxy",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Galaxy",
+      "aliases": [
+        "galaxy"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Multi-Role",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-galaxy-temp-cargo",
+      "name": "Galaxy",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Galaxy_TEMP_Cargo",
+      "aliases": [
+        "galaxy"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Multi-Role",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-galaxy-temp-medical",
+      "name": "Galaxy",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Galaxy_TEMP_Medical",
+      "aliases": [
+        "galaxy"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Multi-Role",
+      "size": "Large",
       "isSpaceship": true
     },
     {
@@ -2543,13 +2722,13 @@
       "isSpaceship": true
     },
     {
-      "slug": "aegs-hammerhead-gs",
+      "slug": "aegs-hammerhead",
       "name": "Hammerhead",
       "manufacturer": "Aegis Dynamics",
       "codes": [
         "AEGS"
       ],
-      "className": "AEGS_Hammerhead_GS",
+      "className": "AEGS_Hammerhead",
       "aliases": [
         "hammerhead"
       ],
@@ -2561,14 +2740,15 @@
       "isSpaceship": true
     },
     {
-      "slug": "aegs-hammerhead",
+      "slug": "aegs-hammerhead-gs",
       "name": "Hammerhead",
       "manufacturer": "Aegis Dynamics",
       "codes": [
         "AEGS"
       ],
-      "className": "AEGS_Hammerhead",
+      "className": "AEGS_Hammerhead_GS",
       "aliases": [
+        "aegs-hammerhead",
         "hammerhead"
       ],
       "sources": [
@@ -2651,22 +2831,79 @@
       "isSpaceship": true
     },
     {
-      "slug": "anvl-hornet-f7a-mk2-exec-military",
-      "name": "Hornet F7A Mk II PYAM Exec",
+      "slug": "anvl-auxilia",
+      "name": "HM6 Auxilia",
       "manufacturer": "Anvil Aerospace",
       "codes": [
         "ANVL"
       ],
-      "className": "ANVL_Hornet_F7A_Mk2_Exec_Military",
+      "className": "ANVL_Auxilia",
       "aliases": [
-        "hornet-f7a-mk-ii-pyam-exec"
+        "hm6-auxilia"
       ],
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": null,
-      "size": null,
-      "isSpaceship": true
+      "type": "Combat",
+      "size": "undefined",
+      "isSpaceship": false
+    },
+    {
+      "slug": "anvl-ballista",
+      "name": "HM6 Ballista",
+      "manufacturer": "Anvil Aerospace",
+      "codes": [
+        "ANVL"
+      ],
+      "className": "ANVL_Ballista",
+      "aliases": [
+        "ballista",
+        "hm6-ballista"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "undefined",
+      "isSpaceship": false
+    },
+    {
+      "slug": "anvl-centurion",
+      "name": "HM6 Centurion",
+      "manufacturer": "Anvil Aerospace",
+      "codes": [
+        "ANVL"
+      ],
+      "className": "ANVL_Centurion",
+      "aliases": [
+        "centurion",
+        "hm6-centurion"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "undefined",
+      "isSpaceship": false
+    },
+    {
+      "slug": "anvl-spartan",
+      "name": "HM6 Spartan",
+      "manufacturer": "Anvil Aerospace",
+      "codes": [
+        "ANVL"
+      ],
+      "className": "ANVL_Spartan",
+      "aliases": [
+        "hm6-spartan",
+        "spartan"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "undefined",
+      "isSpaceship": false
     },
     {
       "slug": "anvl-hornet-f7a-mk2-exec-stealth",
@@ -2677,6 +2914,26 @@
       ],
       "className": "ANVL_Hornet_F7A_Mk2_Exec_Stealth",
       "aliases": [
+        "anvl-hornet-f7a-mk2-exec-military",
+        "hornet-f7a-mk-ii-pyam-exec"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": true
+    },
+    {
+      "slug": "anvl-hornet-f7a-mk2-exec-military",
+      "name": "Hornet F7A Mk II PYAM Exec",
+      "manufacturer": "Anvil Aerospace",
+      "codes": [
+        "ANVL"
+      ],
+      "className": "ANVL_Hornet_F7A_Mk2_Exec_Military",
+      "aliases": [
+        "anvl-hornet-f7a-mk2-exec-stealth",
         "hornet-f7a-mk-ii-pyam-exec"
       ],
       "sources": [
@@ -2723,6 +2980,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "gama-hyun",
+      "name": "Hyun",
+      "manufacturer": "Gatac Manufacture",
+      "codes": [
+        "GAMA"
+      ],
+      "className": "GAMA_Hyun",
+      "aliases": [
+        "hyun"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Industrial",
+      "size": "Large",
+      "isSpaceship": true
+    },
+    {
       "slug": "aegs-idris-m",
       "name": "Idris-M",
       "manufacturer": "Aegis Dynamics",
@@ -2741,14 +3016,16 @@
       "isSpaceship": true
     },
     {
-      "slug": "aegs-idris-p-tsg",
+      "slug": "aegs-idris-p",
       "name": "Idris-P",
       "manufacturer": "Aegis Dynamics",
       "codes": [
         "AEGS"
       ],
-      "className": "AEGS_Idris_P_TSG",
+      "className": "AEGS_Idris_P",
       "aliases": [
+        "aegs-idris-p-fw-25",
+        "aegs-idris-p-tsg",
         "idris-p"
       ],
       "sources": [
@@ -2759,13 +3036,13 @@
       "isSpaceship": true
     },
     {
-      "slug": "aegs-idris-p",
+      "slug": "aegs-idris-p-tsg",
       "name": "Idris-P",
       "manufacturer": "Aegis Dynamics",
       "codes": [
         "AEGS"
       ],
-      "className": "AEGS_Idris_P",
+      "className": "AEGS_Idris_P_TSG",
       "aliases": [
         "idris-p"
       ],
@@ -2882,6 +3159,42 @@
       ],
       "type": "Combat",
       "size": "Large",
+      "isSpaceship": true
+    },
+    {
+      "slug": "drak-ironclad-assault-collector-military",
+      "name": "Ironclad Assault Wikelo War Special",
+      "manufacturer": "Drake Interplanetary",
+      "codes": [
+        "DRAK"
+      ],
+      "className": "DRAK_Ironclad_Assault_Collector_Military",
+      "aliases": [
+        "ironclad-assault-wikelo-war-special"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": true
+    },
+    {
+      "slug": "drak-ironclad-collector-industrial",
+      "name": "Ironclad Wikelo Work Special",
+      "manufacturer": "Drake Interplanetary",
+      "codes": [
+        "DRAK"
+      ],
+      "className": "DRAK_Ironclad_Collector_Industrial",
+      "aliases": [
+        "ironclad-wikelo-work-special"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
       "isSpaceship": true
     },
     {
@@ -3012,6 +3325,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "anvl-liberator",
+      "name": "Liberator",
+      "manufacturer": "Anvil Aerospace",
+      "codes": [
+        "ANVL"
+      ],
+      "className": "ANVL_Liberator",
+      "aliases": [
+        "liberator"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Transporter",
+      "size": "capital",
+      "isSpaceship": true
+    },
+    {
       "slug": "rsi-lynx",
       "name": "Lynx",
       "manufacturer": "Roberts Space Industries",
@@ -3026,7 +3357,7 @@
         "star-citizen-wiki"
       ],
       "type": "Transporter",
-      "size": "vehicle",
+      "size": "undefined",
       "isSpaceship": false
     },
     {
@@ -3066,6 +3397,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "orig-m60",
+      "name": "M60",
+      "manufacturer": "Origin Jumpworks",
+      "codes": [
+        "ORIG"
+      ],
+      "className": "ORIG_m60",
+      "aliases": [
+        "m60"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "Small",
+      "isSpaceship": true
+    },
+    {
       "slug": "orig-m80",
       "name": "M80",
       "manufacturer": "Origin Jumpworks",
@@ -3084,6 +3433,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "orig-m80-collector-stealth",
+      "name": "M80 Wikelo Sneak Special",
+      "manufacturer": "Origin Jumpworks",
+      "codes": [
+        "ORIG"
+      ],
+      "className": "ORIG_m80_Collector_Stealth",
+      "aliases": [
+        "m80-wikelo-sneak-special"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": true
+    },
+    {
       "slug": "rsi-mantis",
       "name": "Mantis",
       "manufacturer": "Roberts Space Industries",
@@ -3093,6 +3460,24 @@
       "className": "RSI_Mantis",
       "aliases": [
         "mantis"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "Small",
+      "isSpaceship": true
+    },
+    {
+      "slug": "drak-marauder",
+      "name": "Marauder",
+      "manufacturer": "Drake Interplanetary",
+      "codes": [
+        "DRAK"
+      ],
+      "className": "DRAK_Marauder",
+      "aliases": [
+        "marauder"
       ],
       "sources": [
         "star-citizen-wiki"
@@ -3133,8 +3518,8 @@
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "ground",
-      "size": "vehicle",
+      "type": "Combat",
+      "size": "Medium",
       "isSpaceship": false
     },
     {
@@ -3208,6 +3593,24 @@
       "type": null,
       "size": null,
       "isSpaceship": true
+    },
+    {
+      "slug": "grin-mfc",
+      "name": "MFC",
+      "manufacturer": "Greycat Industrial",
+      "codes": [
+        "GRIN"
+      ],
+      "className": "GRIN_MFC",
+      "aliases": [
+        "mfc"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Industrial",
+      "size": "Medium",
+      "isSpaceship": false
     },
     {
       "slug": "misc-fortune",
@@ -3356,6 +3759,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "misc-raptor-cargo",
+      "name": "MISC PELICAN",
+      "manufacturer": "Musashi Industrial and Starflight Concern",
+      "codes": [
+        "MISC"
+      ],
+      "className": "MISC_Raptor_Cargo",
+      "aliases": [
+        "misc-pelican"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": false
+    },
+    {
       "slug": "misc-prospector",
       "name": "MISC Prospector",
       "manufacturer": "Musashi Industrial and Starflight Concern",
@@ -3406,6 +3827,22 @@
       "type": null,
       "size": null,
       "isSpaceship": true
+    },
+    {
+      "slug": "misc-raptor",
+      "name": "MISC RAPTOR",
+      "manufacturer": "Musashi Industrial and Starflight Concern",
+      "codes": [
+        "MISC"
+      ],
+      "className": "MISC_Raptor",
+      "aliases": [],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Ground",
+      "size": "Medium",
+      "isSpaceship": false
     },
     {
       "slug": "misc-reliant",
@@ -3590,6 +4027,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "misc-starlite-collector-industrial",
+      "name": "MISC Starlite Wikelo Work Special",
+      "manufacturer": "Musashi Industrial and Starflight Concern",
+      "codes": [
+        "MISC"
+      ],
+      "className": "MISC_Starlite_Collector_Industrial",
+      "aliases": [
+        "misc-starlite-wikelo-work-special"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": true
+    },
+    {
       "slug": "argo-mole",
       "name": "MOLE",
       "manufacturer": "Argo Astronautics",
@@ -3644,6 +4099,25 @@
       "isSpaceship": true
     },
     {
+      "slug": "argo-mpuv-1t",
+      "name": "MPUV",
+      "manufacturer": "Argo Astronautics",
+      "codes": [
+        "ARGO"
+      ],
+      "className": "ARGO_MPUV_1T",
+      "aliases": [
+        "mpuv",
+        "mpuv-tractor"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Transporter",
+      "size": "Small",
+      "isSpaceship": true
+    },
+    {
       "slug": "argo-mpuv",
       "name": "MPUV Cargo",
       "manufacturer": "Argo Astronautics",
@@ -3680,24 +4154,6 @@
       "isSpaceship": true
     },
     {
-      "slug": "argo-mpuv-1t",
-      "name": "MPUV Tractor",
-      "manufacturer": "Argo Astronautics",
-      "codes": [
-        "ARGO"
-      ],
-      "className": "ARGO_MPUV_1T",
-      "aliases": [
-        "mpuv-tractor"
-      ],
-      "sources": [
-        "star-citizen-wiki"
-      ],
-      "type": "Transporter",
-      "size": "Small",
-      "isSpaceship": true
-    },
-    {
       "slug": "grin-mtc",
       "name": "MTC",
       "manufacturer": "Greycat Industrial",
@@ -3711,7 +4167,7 @@
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "ground",
+      "type": "Exploration",
       "size": "Medium",
       "isSpaceship": false
     },
@@ -3874,7 +4330,7 @@
         "star-citizen-wiki"
       ],
       "type": "Combat",
-      "size": "vehicle",
+      "size": "undefined",
       "isSpaceship": false
     },
     {
@@ -4040,21 +4496,21 @@
       "isSpaceship": true
     },
     {
-      "slug": "rsi-polaris-collector-military",
-      "name": "Polaris",
-      "manufacturer": "Roberts Space Industries",
+      "slug": "drak-pitbull-collector-stealth",
+      "name": "Pitbull Wikelo Sneak Special",
+      "manufacturer": "Drake Interplanetary",
       "codes": [
-        "RSI"
+        "DRAK"
       ],
-      "className": "RSI_Polaris_Collector_Military",
+      "className": "DRAK_Pitbull_Collector_Stealth",
       "aliases": [
-        "polaris"
+        "pitbull-wikelo-sneak-special"
       ],
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "Combat",
-      "size": "capital",
+      "type": null,
+      "size": null,
       "isSpaceship": true
     },
     {
@@ -4066,13 +4522,33 @@
       ],
       "className": "RSI_Polaris",
       "aliases": [
-        "polaris"
+        "polaris",
+        "rsi-polaris-collector-military"
       ],
       "sources": [
         "star-citizen-wiki"
       ],
       "type": "Combat",
       "size": "capital",
+      "isSpaceship": true
+    },
+    {
+      "slug": "rsi-polaris-collector-military",
+      "name": "Polaris Wikelo Special",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Polaris_Collector_Military",
+      "aliases": [
+        "polaris",
+        "polaris-wikelo-special"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
       "isSpaceship": true
     },
     {
@@ -4401,6 +4877,42 @@
       "isSpaceship": false
     },
     {
+      "slug": "krig-s65-stingray",
+      "name": "S-65 Stingray",
+      "manufacturer": "Kruger Intergalactic",
+      "codes": [
+        "KRIG"
+      ],
+      "className": "KRIG_S65_Stingray",
+      "aliases": [
+        "s-65-stingray"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "Small",
+      "isSpaceship": true
+    },
+    {
+      "slug": "krig-s65-stingray-ballistic",
+      "name": "S-65 Stingray",
+      "manufacturer": "Kruger Intergalactic",
+      "codes": [
+        "KRIG"
+      ],
+      "className": "KRIG_S65_Stingray_BALLISTIC",
+      "aliases": [
+        "s-65-stingray"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "Small",
+      "isSpaceship": true
+    },
+    {
       "slug": "aegs-sabre",
       "name": "Sabre",
       "manufacturer": "Aegis Dynamics",
@@ -4527,6 +5039,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "aegs-sabre-raven-ex",
+      "name": "Sabre Raven EX",
+      "manufacturer": "Aegis Dynamics",
+      "codes": [
+        "AEGS"
+      ],
+      "className": "AEGS_Sabre_Raven_EX",
+      "aliases": [
+        "sabre-raven-ex"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Combat",
+      "size": "Small",
+      "isSpaceship": true
+    },
+    {
       "slug": "rsi-salvation",
       "name": "Salvation",
       "manufacturer": "Roberts Space Industries",
@@ -4635,22 +5165,22 @@
       "isSpaceship": true
     },
     {
-      "slug": "anvl-spartan",
-      "name": "Spartan",
-      "manufacturer": "Anvil Aerospace",
+      "slug": "rsi-skylark",
+      "name": "Skylark",
+      "manufacturer": "Roberts Space Industries",
       "codes": [
-        "ANVL"
+        "RSI"
       ],
-      "className": "ANVL_Spartan",
+      "className": "RSI_Skylark",
       "aliases": [
-        "spartan"
+        "skylark"
       ],
       "sources": [
         "star-citizen-wiki"
       ],
       "type": "Combat",
-      "size": "vehicle",
-      "isSpaceship": false
+      "size": "Small",
+      "isSpaceship": true
     },
     {
       "slug": "argo-srv",
@@ -4703,7 +5233,7 @@
         "star-citizen-wiki"
       ],
       "type": "Combat",
-      "size": "vehicle",
+      "size": "undefined",
       "isSpaceship": false
     },
     {
@@ -4722,7 +5252,7 @@
         "star-citizen-wiki"
       ],
       "type": "Combat",
-      "size": "vehicle",
+      "size": "undefined",
       "isSpaceship": false
     },
     {
@@ -4770,6 +5300,7 @@
       ],
       "className": "GAMA_Syulen_Exec_Stealth",
       "aliases": [
+        "gama-syulen-exec-military",
         "syulen-pyam-exec"
       ],
       "sources": [
@@ -4788,6 +5319,7 @@
       ],
       "className": "GAMA_Syulen_Exec_Military",
       "aliases": [
+        "gama-syulen-exec-stealth",
         "syulen-pyam-exec"
       ],
       "sources": [
@@ -4906,6 +5438,24 @@
       "isSpaceship": true
     },
     {
+      "slug": "aegs-tiburon-collector-military",
+      "name": "Tiburon Wikelo War Special",
+      "manufacturer": "Aegis Dynamics",
+      "codes": [
+        "AEGS"
+      ],
+      "className": "AEGS_Tiburon_Collector_Military",
+      "aliases": [
+        "tiburon-wikelo-war-special"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": null,
+      "size": null,
+      "isSpaceship": true
+    },
+    {
       "slug": "gama-tyilui",
       "name": "Tyilui",
       "manufacturer": "Gatac Manufacture",
@@ -4938,7 +5488,26 @@
         "star-citizen-wiki"
       ],
       "type": "Exploration",
-      "size": "vehicle",
+      "size": "undefined",
+      "isSpaceship": false
+    },
+    {
+      "slug": "rsi-ursa-rover-survey",
+      "name": "Ursa",
+      "manufacturer": "Roberts Space Industries",
+      "codes": [
+        "RSI"
+      ],
+      "className": "RSI_Ursa_Rover_Survey",
+      "aliases": [
+        "rsi-ursa-rover",
+        "ursa"
+      ],
+      "sources": [
+        "star-citizen-wiki"
+      ],
+      "type": "Exploration",
+      "size": "undefined",
       "isSpaceship": false
     },
     {
@@ -4956,7 +5525,7 @@
         "star-citizen-wiki"
       ],
       "type": "Exploration",
-      "size": "vehicle",
+      "size": "undefined",
       "isSpaceship": false
     },
     {
@@ -4974,7 +5543,7 @@
         "star-citizen-wiki"
       ],
       "type": "Support",
-      "size": "vehicle",
+      "size": "undefined",
       "isSpaceship": false
     },
     {
@@ -5022,6 +5591,7 @@
       ],
       "className": "ANVL_Valkyrie",
       "aliases": [
+        "anvl-valkyrie-bis2950",
         "valkyrie"
       ],
       "sources": [
@@ -5213,14 +5783,15 @@
       "isSpaceship": false
     },
     {
-      "slug": "rsi-zeus-cl-collector-indust",
+      "slug": "rsi-zeus-cl",
       "name": "Zeus Mk II CL",
       "manufacturer": "Roberts Space Industries",
       "codes": [
         "RSI"
       ],
-      "className": "RSI_Zeus_CL_Collector_Indust",
+      "className": "RSI_Zeus_CL",
       "aliases": [
+        "rsi-zeus-cl-collector-indust",
         "zeus-mk-ii-cl",
         "zeus-mkii-cl"
       ],
@@ -5232,22 +5803,23 @@
       "isSpaceship": true
     },
     {
-      "slug": "rsi-zeus-cl",
-      "name": "Zeus Mk II CL",
+      "slug": "rsi-zeus-cl-collector-indust",
+      "name": "Zeus Mk II CL Wikelo Work Special",
       "manufacturer": "Roberts Space Industries",
       "codes": [
         "RSI"
       ],
-      "className": "RSI_Zeus_CL",
+      "className": "RSI_Zeus_CL_Collector_Indust",
       "aliases": [
         "zeus-mk-ii-cl",
+        "zeus-mk-ii-cl-wikelo-work-special",
         "zeus-mkii-cl"
       ],
       "sources": [
         "star-citizen-wiki"
       ],
-      "type": "Transporter",
-      "size": "Medium",
+      "type": null,
+      "size": null,
       "isSpaceship": true
     },
     {

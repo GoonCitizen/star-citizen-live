@@ -3,10 +3,9 @@
 /**
  * Groups tab — create and manage k-of-n Schnorr multisig groups.
  *
- * Talks to the relay's group API (`/services/star-citizen/groups`). When the
- * Electron identity is unlocked, the panel logs in via a Schnorr envelope
- * (`POST …/auth`) and acts as that pubkey; mutations are attributed to the
- * authenticated session. Without an identity (browser mode / locked), the
+ * Talks to the relay's group API (`/services/star-citizen/groups`). In the
+ * app, loopback calls act as the unlocked identity; in a browser, as the
+ * Passport session (cookie). Without either (locked, or signed out), the
  * panel is read-only and shows how to enable management.
  */
 
@@ -33,6 +32,7 @@ const {
   orderGroupsWithPins
 } = require('../functions/groupSidebarPins');
 const { fabricMessageHref } = require('../functions/collectionRecords');
+const { journalRows } = require('@fabric/hub/functions/contractJournalView');
 const { fetchPresenceRoster } = require('../functions/presenceClient');
 const groupPresence = require('../functions/groupPresence');
 const GroupComposition = require('./GroupComposition');
@@ -40,6 +40,7 @@ const GroupContractSummary = require('./GroupContractSummary');
 const { pubkeysMatch } = require('@fabric/http/functions/fabricPubkey');
 const StarMap = require('./StarMap');
 const { profileHref } = require('../functions/identityActor');
+const { currentViewer } = require('../functions/goonCitizenClientEnvironment');
 
 const BASE = '/services/star-citizen';
 const PUBKEY_RE = /^0[23][0-9a-f]{64}$/;
@@ -53,14 +54,16 @@ const CSS = `
     .gp-rail{display:none}
   }
   .gp-side{position:relative;min-width:0}
-  .gp-side-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .gp-side-head h2{flex:1;min-width:0}
+  .gp-side-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 14px 10px;
+    border-bottom:1px solid var(--line)}
+  .gp-side-head h2{flex:1 1 100%;min-width:0}
   .gp-collapse{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;
     padding:4px 10px;font-size:12px;cursor:pointer;white-space:nowrap}
   .gp-collapse:hover{border-color:var(--accent)}
   .gp-wrap.collapsed .gp-side-body{display:none}
   .gp-wrap.collapsed .gp-side{padding:0;overflow:hidden}
-  .gp-side-head h2{margin:0;font-size:inherit;flex:1}
+  .gp-side-head h2{margin:0 -14px;font-size:inherit;border-bottom:none;padding:10px 14px 2px;
+    display:block;line-height:1.45}
   .gp-side-head .btn{flex-shrink:0}
   .gp-rail{display:none;flex-direction:column;align-items:center;gap:10px;padding:12px 8px;min-height:120px}
   .gp-wrap.collapsed .gp-rail{display:flex}
@@ -71,12 +74,13 @@ const CSS = `
     padding:8px 14px;border-bottom:1px solid var(--line)}
   .gp-me code{font-family:'Cascadia Code',Consolas,monospace;font-size:11px;color:var(--text);
     word-break:break-all}
-  .gp-row{display:flex;gap:10px;align-items:center;padding:9px 14px;border-bottom:1px solid #20262f;
-    cursor:pointer}
+  .gp-row{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:8px;row-gap:2px;align-items:center;
+    padding:8px 14px;border-bottom:1px solid #20262f;cursor:pointer}
   .gp-row:hover{background:var(--panel2)}
   .gp-row.on{background:var(--panel2);box-shadow:inset 2px 0 0 var(--accent)}
-  .gp-row .n{font-weight:600;flex:1}
-  .gp-row .d{color:var(--muted);font-size:11.5px;white-space:nowrap}
+  .gp-row .n{font-weight:600;grid-column:2;min-width:0;overflow-wrap:anywhere;line-height:1.4}
+  .gp-row .d{color:var(--muted);font-size:11.5px;grid-column:2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gp-row .pin{grid-row:1 / span 2;align-self:center}
   .gp-row .pin{background:none;border:none;color:var(--muted);cursor:pointer;padding:0 4px;font-size:13px;line-height:1}
   .gp-row .pin.on{color:#f7931a}
   .gp-row .pin:hover{color:#f7931a}
@@ -107,8 +111,8 @@ const CSS = `
   .gp-btn.ghost{background:var(--panel2);border:1px solid var(--line);color:var(--text)}
   .gp-btn.danger{background:transparent;border:1px solid var(--line);color:var(--kill);
     padding:2px 9px;font-size:11px;font-weight:500}
-  .gp-err{background:rgba(248,81,73,.12);color:var(--kill);border-radius:7px;padding:8px 11px;font-size:12.5px;margin:0 14px 10px}
-  .gp-ok{background:rgba(63,185,80,.12);color:var(--good);border-radius:7px;padding:8px 11px;font-size:12.5px;margin:0 14px 10px}
+  .gp-err{background:rgba(248,81,73,.12);color:var(--kill);border-radius:7px;padding:8px 11px;font-size:12.5px;margin:10px 14px}
+  .gp-ok{background:rgba(63,185,80,.12);color:var(--good);border-radius:7px;padding:8px 11px;font-size:12.5px;margin:10px 14px}
   .gp-member{display:flex;gap:10px;align-items:center;padding:7px 14px;border-bottom:1px solid #20262f}
   .gp-member code{font-family:'Cascadia Code',Consolas,monospace;font-size:11px;word-break:break-all;flex:1}
   .gp-member a{color:var(--accent);text-decoration:none}
@@ -125,9 +129,19 @@ const CSS = `
   .gp-invite{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);flex-wrap:wrap}
   .gp-invite input{flex:1;min-width:180px;background:var(--bg);border:1px solid var(--line);color:var(--text);
     border-radius:7px;padding:7px 10px;font-size:12px;font-family:'Cascadia Code',Consolas,monospace}
-  .gp-share{padding:12px 14px;display:grid;gap:8px;border-top:1px solid var(--line);
-    background:rgba(59,130,246,.07)}
+  .gp-share{padding:12px 16px;display:grid;gap:8px;border-bottom:1px solid var(--line);
+    background:rgba(59,130,246,.08);box-shadow:inset 3px 0 0 var(--accent)}
+  .gp-share h4{margin:0;font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:var(--accent)}
   .gp-share .hint{font-size:12.5px;line-height:1.5;color:var(--text)}
+  .gp-share .gp-share-code{width:100%;box-sizing:border-box;background:var(--bg);border:1px solid var(--line);
+    color:var(--text);border-radius:7px;padding:7px 10px;font-size:11.5px;
+    font-family:'Cascadia Code',Consolas,monospace}
+  .gp-share-actions{display:flex;gap:8px;flex-wrap:wrap}
+  .gp-head-share{background:var(--accent);border:none;color:#fff;border-radius:8px;height:34px;
+    padding:0 14px;font-size:13px;font-weight:650;cursor:pointer;flex:none;
+    display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .gp-head-share:hover{filter:brightness(1.1)}
+  .gp-head-share:disabled{opacity:.45;cursor:default}
   .gp-toggle{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--text)}
   .gp-toggle input{accent-color:var(--accent)}
   .gp-hint{color:var(--muted);padding:20px 14px;font-size:13px;line-height:1.6}
@@ -225,10 +239,6 @@ function writeRosterMode (mode) {
   } catch (_) { /* ignore */ }
 }
 
-function identityBridge () {
-  return (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.identity) || null;
-}
-
 function shortKey (pubkey) {
   return pubkey ? pubkey.slice(0, 10) + '…' + pubkey.slice(-6) : '—';
 }
@@ -252,6 +262,7 @@ function journalEntryLabel (entry) {
     }
     if (action === 'update') return 'Group settings updated';
     if (action === 'member.add') return 'Member added';
+    if (action === 'signer.promote') return 'Member promoted to signer';
     if (action === 'member.remove') return 'Member removed';
     return 'Group change';
   }
@@ -387,44 +398,16 @@ class Groups extends React.Component {
     await this.refresh(token);
   }
 
-  /** Schnorr login via the Electron identity bridge; SiteLogin Bearer fallback. */
+  /**
+   * Who acts here: the app's identity, else this browser's Passport session
+   * (cookie). Returns a Bearer token only when the embedder holds one.
+   */
   async login () {
-    const bridge = identityBridge();
-    if (bridge) {
-      try {
-        const info = await bridge.get();
-        if (info && info.unlocked) {
-          const envelope = await bridge.signEnvelope({ intent: 'login', ts: new Date().toISOString() });
-          if (envelope && !envelope.error) {
-            const res = await fetch(`${BASE}/auth`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(envelope)
-            });
-            if (res.ok) {
-              const json = await res.json();
-              const token = json.data && json.data.token;
-              this.setState({ token, pubkey: json.data && json.data.pubkey });
-              return token;
-            }
-          }
-        }
-      } catch (_) { /* fall through */ }
-    }
-    const propTok = this.props && this.props.authToken;
-    if (propTok) {
-      this.setState({ token: propTok });
-      return propTok;
-    }
-    try {
-      const { readStoredSiteLoginToken } = require('../functions/goonCitizenClientEnvironment');
-      const siteTok = readStoredSiteLoginToken();
-      if (siteTok) {
-        this.setState({ token: siteTok });
-        return siteTok;
-      }
-    } catch (_) { /* ignore */ }
-    return null;
+    const viewer = await currentViewer();
+    if (viewer) this.setState({ pubkey: viewer.pubkey });
+    const propTok = (this.props && this.props.authToken) || null;
+    if (propTok) this.setState({ token: propTok });
+    return propTok;
   }
 
   headers (token) {
@@ -566,18 +549,30 @@ class Groups extends React.Component {
     }
   }
 
-  async member (groupId, pubkey, remove) {
+  async member (groupId, pubkey, removeOrAction) {
     if (this.state.busy) return;
+    const action = removeOrAction === true || removeOrAction === 'remove'
+      ? 'remove'
+      : (removeOrAction === 'promote' ? 'promote' : 'add');
     this.setState({ busy: true, error: null, notice: null });
     try {
       const res = await fetch(`${BASE}/groups/${groupId}/members`, {
         method: 'POST',
         headers: this.headers(),
-        body: JSON.stringify({ pubkey, remove: !!remove, actor: this.state.pubkey })
+        body: JSON.stringify({
+          pubkey,
+          remove: action === 'remove',
+          promote: action === 'promote',
+          role: action === 'add' ? 'reader' : undefined,
+          actor: this.state.pubkey
+        })
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      this.setState({ busy: false, addKey: '', notice: remove ? 'Member removed.' : 'Member added.' });
+      const notice = action === 'remove'
+        ? 'Member removed.'
+        : (action === 'promote' ? 'Promotion proposed.' : 'Member added.');
+      this.setState({ busy: false, addKey: '', notice });
       await this.refresh();
     } catch (e) {
       this.setState({ busy: false, error: e.message });
@@ -608,7 +603,7 @@ class Groups extends React.Component {
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       const data = Object.assign({ visibility: g.visibility }, json.data || {});
       const url = shareClipboardText(data);
-      if (!url) throw new Error('no protocolUrl in share response');
+      if (!url) throw new Error('This Fabric node did not return a share code. Try Share again.');
       const page = this.shareUrl(g);
       try {
         await navigator.clipboard.writeText(url);
@@ -702,14 +697,24 @@ class Groups extends React.Component {
     if (!data || !clip) return null;
     const page = data.pageUrl || null;
     const expiry = formatInviteExpiryLabel(data);
-    return React.createElement('div', { className: 'gp-share' },
+    const isInvite = data.kind === 'FederationContractInvite' || data.visibility === 'private';
+    return React.createElement('div', { className: 'gp-share', role: 'region', 'aria-label': 'Share group' },
+      React.createElement('h4', null, isInvite ? 'Invite copied' : 'Share copied'),
+      React.createElement('input', {
+        className: 'gp-share-code',
+        type: 'text',
+        readOnly: true,
+        value: clip,
+        'aria-label': isInvite ? 'Join invite' : 'Group share',
+        onFocus: (e) => { if (e && e.target && e.target.select) e.target.select(); }
+      }),
       React.createElement('div', { className: 'hint' },
-        (data.kind === 'FederationContractInvite' || data.visibility === 'private'
+        (isInvite
           ? 'Send this invite privately. They open GoonCitizen → Import…, paste, and Join from Notifications.'
           : 'They paste this via Import… to apply. You will see the join request in Notifications.') +
         (expiry ? ' ' + expiry + '.' : '')
       ),
-      React.createElement('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+      React.createElement('div', { className: 'gp-share-actions' },
         React.createElement('button', {
           className: 'gp-btn',
           type: 'button',
@@ -1053,33 +1058,6 @@ class Groups extends React.Component {
     }
   }
 
-  async proposeWithdraw () {
-    const g = this.state.groups.find((x) => x.id === this.state.selectedId);
-    if (!g || this.state.busy) return;
-    this.setState({ busy: true, error: null, notice: null });
-    try {
-      const res = await fetch(`${BASE}/groups/${encodeURIComponent(g.id)}/withdrawals`, {
-        method: 'POST',
-        headers: this.headers(),
-        body: JSON.stringify({ action: 'spend', utxoAgeBlocks: 0 })
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || res.statusText);
-      const pref = json.data && json.data.prepared && json.data.prepared.preferredTierId;
-      const tiers = (json.data && json.data.prepared && json.data.prepared.activeTiers) || [];
-      const tip = tiers.length
-        ? `Active tier: ${tiers[0].id} (${tiers[0].threshold}-of-n). Address ready — fund UTXO then complete withdrawal.`
-        : 'Withdrawal proposed.';
-      this.setState({
-        busy: false,
-        notice: tip + (pref ? ` Preferred: ${pref}` : '')
-      });
-      await this.loadGroupExtras(g.id);
-    } catch (e) {
-      this.setState({ busy: false, error: e.message || String(e) });
-    }
-  }
-
   renderCreate (opts = {}) {
     const extras = this.parseMembers();
     const badKey = extras.find((k) => !PUBKEY_RE.test(k));
@@ -1200,6 +1178,7 @@ class Groups extends React.Component {
       memberList
         ? React.createElement('div', null,
           memberList.map((m) => {
+            const iAmSigner = !!(me && GroupContractSummary.isSignerKey(g, me));
             const p = groupPresence.presenceFor(roster, m);
             const chip = groupPresence.presenceChipLabel(p);
             const isSigner = GroupContractSummary.isSignerKey(g, m);
@@ -1220,7 +1199,13 @@ class Groups extends React.Component {
               }, isSigner ? 'signer' : 'reader'),
               m === g.creator ? React.createElement('span', { className: 'gp-tag creator' }, 'creator') : null,
               m === me ? React.createElement('span', { className: 'gp-tag you' }, 'you') : null,
-              (isCreator && m !== g.creator)
+              (iAmSigner && !isSigner)
+                ? React.createElement('button', {
+                  className: 'gp-btn', disabled: this.state.busy,
+                  onClick: () => this.member(g.id, m, 'promote')
+                }, 'promote')
+                : null,
+              (iAmSigner && m !== g.creator)
                 ? React.createElement('button', {
                   className: 'gp-btn danger', disabled: this.state.busy,
                   onClick: () => this.member(g.id, m, true)
@@ -1332,7 +1317,9 @@ class Groups extends React.Component {
       return React.createElement('div', null,
         shareBox,
         React.createElement('div', { className: 'gp-hint' },
-          'No fleets in this group log yet. Create one above, share an existing roster, or open Fleets and pick this group.')
+          'No fleets in this group log yet. Create one above, share an existing roster, or ',
+          React.createElement('a', { href: '#fleet', style: { color: 'var(--accent)' } }, 'open all your fleets'),
+          ' to import one.')
       );
     }
     return React.createElement('div', null,
@@ -1360,7 +1347,7 @@ class Groups extends React.Component {
     );
   }
 
-  renderWalletTab (g, isCreator) {
+  renderWalletTab (g) {
     const gw = this.state.groupWallet;
     if (this.state.detailLoading && !gw) {
       return React.createElement('div', { className: 'gp-hint' }, 'Loading wallet…');
@@ -1372,10 +1359,8 @@ class Groups extends React.Component {
       React.createElement(GroupBitcoinPanel, {
         wallet: gw,
         bitcoinEnable: this.props.bitcoinEnable,
-        isCreator,
-        busy: this.state.busy,
+        headers: () => this.headers(),
         onCopy: (addr) => this.copy(addr),
-        onProposeWithdraw: () => this.proposeWithdraw(),
         onRefresh: () => this.loadGroupExtras(g.id)
       })
     );
@@ -1781,7 +1766,7 @@ class Groups extends React.Component {
 
     let body = null;
     if (tab === 'fleets') body = this.renderFleetsTab();
-    else if (tab === 'wallet') body = this.renderWalletTab(g, isCreator);
+    else if (tab === 'wallet') body = this.renderWalletTab(g);
     else if (tab === 'proposals') body = this.renderProposalsTab(canManage);
     else if (tab === 'applications') body = this.renderApplicationsTab(isCreator);
     else if (tab === 'chat') body = this.renderChat(g, canManage);
@@ -1791,16 +1776,25 @@ class Groups extends React.Component {
 
     if (this.state.settingsOpen) {
       return React.createElement('div', { className: 'gp-detail' },
+        this.renderSharePanel(),
         this.renderGroupSettings(g, canManage, isCreator)
       );
     }
 
     return React.createElement('div', { className: 'gp-detail' },
       React.createElement('div', { className: 'gp-head' },
-        React.createElement('h2', { title: g.name }, g.name,
-          React.createElement('span', { className: 'sub' },
-            ' · ' + (g.visibility || 'private'))
-        ),
+        React.createElement('h2', { title: g.name }, g.name),
+        canManage
+          ? React.createElement('button', {
+            type: 'button',
+            className: 'gp-head-share',
+            disabled: this.state.busy,
+            title: g.visibility === 'public'
+              ? 'Copy a share others paste via Import… to apply'
+              : 'Copy a join invite — they paste Import… and Accept',
+            onClick: () => this.share(g)
+          }, '🔗 ', g.visibility === 'public' ? 'Share' : 'Invite')
+          : null,
         canManage
           ? React.createElement(JoinVoiceButton, {
             className: 'gp-voice',
@@ -1820,6 +1814,7 @@ class Groups extends React.Component {
           onClick: () => this.toggleSettings()
         }, '⚙️')
       ),
+      this.renderSharePanel(),
       React.createElement('div', { className: 'gp-body-wrap' },
         React.createElement('div', { className: 'gp-meta' },
           GroupContractSummary({
@@ -1875,22 +1870,25 @@ class Groups extends React.Component {
       return React.createElement('div', { className: 'gp-hint' },
         'No synchronized events yet. Pin a message in Chat, share a fleet, or change membership — those GroupChange / FleetShare rows land here for every member.');
     }
+    const rows = journalRows(list, {
+      label: journalEntryLabel,
+      hrefForHash: (hash) => fabricMessageHref(hash)
+    });
     return React.createElement('div', { className: 'gp-log' },
-      list.map((entry, i) => {
-        const key = (entry && entry.id) || ('j' + i);
+      rows.map((row) => {
+        const entry = row.data;
+        const key = row.key;
         const open = this.state.logOpenId === key;
-        const hash = entry && entry.fabricMessage && entry.fabricMessage.hash;
-        const fabricHref = fabricMessageHref(hash);
+        const fabricHref = row.fabricHref;
         return React.createElement('div', {
           key,
           className: 'gp-log-row' + (open ? ' open' : '')
         },
           React.createElement('div', { className: 'gp-log-head' },
             React.createElement('div', { className: 'gp-log-copy' },
-              React.createElement('span', { className: 't' }, journalEntryLabel(entry)),
+              React.createElement('span', { className: 't' }, row.label),
               React.createElement('span', { className: 'm' },
-                [entry && entry.type, entry && (entry.acceptedAt || entry.ts)]
-                  .filter(Boolean).join(' · '))
+                [row.type, row.at].filter(Boolean).join(' · '))
             ),
             React.createElement('div', { className: 'gp-log-actions' },
               React.createElement('button', {
@@ -2074,7 +2072,6 @@ class Groups extends React.Component {
         React.createElement('section', { className: 'panel gp-detail-wrap' },
           this.state.error ? React.createElement('div', { className: 'gp-err' }, this.state.error) : null,
           this.state.notice ? React.createElement('div', { className: 'gp-ok' }, this.state.notice) : null,
-          this.renderSharePanel(),
           this.renderDetail()
         )
       )

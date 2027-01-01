@@ -91,7 +91,7 @@ function resolveHubAdminToken (btc = {}, env = process.env) {
   }
 
   try {
-    const { readHubAdminToken } = require('@fabric/core/functions/fabricHomeEnv');
+    const { readHubAdminToken } = require('@fabric/core/types/environment');
     const consultHome = env === process.env || (env && env.HOME);
     if (consultHome) {
       const fromHome = readHubAdminToken(env, env.HOME ? { home: env.HOME } : {});

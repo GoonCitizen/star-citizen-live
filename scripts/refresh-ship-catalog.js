@@ -98,6 +98,8 @@ async function main () {
     const mfgCode = v.manufacturer && v.manufacturer.code ? String(v.manufacturer.code) : null;
     const short = shortSlugFromName(name);
     const aliases = new Set([short, wikiSlug]);
+    // A renamed ship keeps the short names fleet exports already use for it.
+    for (const alias of (previous.get(wikiSlug) || {}).aliases || []) aliases.add(alias);
     // Preserve prior short Starjump slugs when names match.
     for (const [oldSlug, old] of previous) {
       if (!old || !old.name) continue;
@@ -126,9 +128,16 @@ async function main () {
     bySlug.set(wikiSlug, entry);
   }
 
+  // Ships a new game version dropped or renamed stay: old logs and fleets name them.
+  for (const [slug, old] of previous) {
+    if (!bySlug.has(slug)) bySlug.set(slug, old);
+  }
+
   // Alias index entries: short slug → same ship (for resolveShip)
   // Stored as separate lightweight rows only when short !== wiki slug and unused.
-  const ships = [...bySlug.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const ships = [...bySlug.values()].sort((a, b) =>
+    // Of ships sharing a name, the plain one first: it wins the shared alias.
+    a.name.localeCompare(b.name) || a.slug.length - b.slug.length || a.slug.localeCompare(b.slug));
   const used = new Set(ships.map((s) => s.slug));
   for (const s of ships.slice()) {
     for (const alias of s.aliases || []) {

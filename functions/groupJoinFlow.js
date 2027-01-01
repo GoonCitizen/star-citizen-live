@@ -8,12 +8,7 @@ const { formatInviteExpiryLabel } = require('./inviteExpiry');
 
 function shareClipboardText (data) {
   if (!data || typeof data !== 'object') return '';
-  return String(
-    data.protocolUrl ||
-    data.protocolUrlBase64 ||
-    data.protocolUrlHex ||
-    ''
-  ).trim();
+  return String(data.protocolUrl || '').trim();
 }
 
 /**
@@ -90,9 +85,13 @@ function groupsHash (groupId, tab) {
 function notificationTarget (item) {
   const refs = (item && item.refs) || {};
   const kind = String((item && item.kind) || '');
-  if (refs.missionId && kind.indexOf('Wallet') !== 0) {
+  if (refs.missionId) {
     return { href: '/missions/' + encodeURIComponent(refs.missionId) };
   }
+  if (refs.eventId) {
+    return { hash: 'calendar?id=' + encodeURIComponent(refs.eventId) + (refs.occurrence ? '&on=' + encodeURIComponent(refs.occurrence) : '') };
+  }
+  if (refs.intelId) return { hash: 'map?view=intel&id=' + encodeURIComponent(refs.intelId) };
   if (kind === 'GroupApplication' && refs.groupId) {
     return { hash: groupsHash(refs.groupId, 'applications') };
   }

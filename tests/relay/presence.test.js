@@ -93,6 +93,12 @@ test('mergeRemotePresence merges inbound mesh documents', () => {
   assert.equal(merged.online, true);
   assert.equal(merged.ship.slug, 'mantis');
   assert.ok(merged.lastSeen);
+  const scored = presence.mergeRemotePresence(merged, { reputation: -80, online: true });
+  assert.equal(scored.reputation, -80);
+  const stance = presence.mergeRemotePresence(null, { stance: 'very low', online: false });
+  assert.equal(stance.reputation, 'very-low');
+  const junk = presence.mergeRemotePresence({ reputation: -10 }, { reputation: 'nope' });
+  assert.equal(junk.reputation, null);
 });
 
 test('parses vehicle:control ClearDriver (verified rule)', () => {

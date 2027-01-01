@@ -133,6 +133,28 @@ describe('groupStatechain', () => {
     assert.ok(!folded.signers.includes(reader));
   });
 
+  it('signer.promote adds an existing member to the signers', () => {
+    const reader = '02' + 'ef'.repeat(31);
+    const folded = groupStatechain.foldGroupState(definition, [
+      {
+        id: 'gchg-reader',
+        type: 'GroupChange',
+        clock: 1,
+        acceptedAt: '2026-07-24T03:00:00.000Z',
+        message: { action: 'member.add', member: reader, role: 'reader', actor: creator }
+      },
+      {
+        id: 'gchg-promote',
+        type: 'GroupChange',
+        clock: 2,
+        acceptedAt: '2026-07-24T03:01:00.000Z',
+        message: { action: 'signer.promote', member: reader, actor: creator }
+      }
+    ]);
+    assert.ok(folded.members.includes(reader));
+    assert.ok(folded.signers.includes(reader));
+  });
+
   it('appendAccepted is idempotent by id and updates STATE via Store', () => {
     const store = new Store({ path: null });
     groupStatechain.publishFoldedContent(store, contractId, definition);

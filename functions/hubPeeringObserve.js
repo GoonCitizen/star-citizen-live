@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Observe Hub HTTP surfaces for GoonCitizen Network → Peers.
+ * Observe Hub HTTP surfaces for GoonCitizen Settings → Network → Peers.
  *
  * Discovery prefers `OPTIONS /` Application Resource Contract (from
  * `@fabric/http`) — contract id, services.peering pointer, and optional live
@@ -11,6 +11,7 @@
 
 const DEFAULT_HUB_ORIGINS = Object.freeze([
   'https://hub.fabric.pub',
+  'https://hub.goon.vc',
   'https://relay.goon.vc'
 ]);
 

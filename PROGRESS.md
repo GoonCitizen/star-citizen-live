@@ -9,6 +9,110 @@ next. Each milestone closes with a short retro. Newest at the top.
 
 ---
 
+## GoonStrings: missions from the game's own database
+**Date:** 2026-12-30 · branch `feature/passport` (owner commits)
+
+GoonStrings now reads `Game2.dcb` as well as `global.ini`, so contracts show what
+they pay in reputation and blueprints. Compared with StarStrings on the same build
+(5.0.0 / 13486822), reputation per organization agrees on nearly every contract; the
+rest differ because StarStrings also counts versions the game marks not for release.
+Cooldowns: where the game has a contract's cooldown switched off but a time is left
+in the data, StarStrings shows the time and GoonStrings does not. Radar signatures
+are not in the game files, so those are a table of players' measurements.
+
+---
+
+## Announcing through rendezvous nodes (no public host needed)
+**Date:** 2026-12-21 · branch `feature/rsi` (staged; owner commits)
+
+Setup could not finish with the Public node preset: announcing required
+`fabricAdvertiseHost`. Peering offers now name rendezvous nodes (relay.goon.vc,
+hub.goon.vc, hub.fabric.pub by default, plus any roster peer marked "Use as a
+rendezvous" on the Peers tab), and a public host is optional. A receiver of
+a host-less offer dials a named rendezvous unless it already shares one.
+Setup, Announce now, and Settings → Privacy use the same rule.
+
+**Tested:** unit (setup rule), relay (offer payload, rendezvous ingest,
+per-peer flag over HTTP and persisted, setup preview/apply, CLI).
+**Not tested:** two NATed nodes reaching each other through a live hub.
+
+---
+
+## Game telemetry shared with the logs (D-023 amended)
+**Date:** 2026-12-21 · branch `feature/rsi` (staged; owner commits)
+
+Derived telemetry events now go into the general event store and, when the
+player shares logs, the same `SCEventBatch` uplink as Game.log events (the
+`telemetry` collection, whitelisted fields). Peers ingest and keep them.
+The disclosure moved to version 2, so earlier consent is asked again.
+
+**Tested:** unit (field whitelist) and relay (stored locally, queued only
+with sharing on, peer rows reduced to the whitelist, never re-gossiped).
+**Not tested:** two live nodes exchanging telemetry over Fabric.
+
+**Retro.** This was an owner decision against SDK licence §5 (no transfer
+RSI's docs permit; peers keeping events is pooling); D-023 records it.
+
+---
+
+## Node operator setup (first launch + `npm run setup`)
+**Date:** 2026-12-20 · branch `feature/rsi` (staged; owner commits)
+
+A first-launch walkthrough configures the node after the identity is created:
+system checks, a preset, name and handle, Game.log, network, sharing,
+integrations, then a review of every change. `npm run setup` does the same in
+a terminal, through the running app or straight into the Store. It inherits
+Hub's setup: the `/services/setup/checks` route and rows, Hub's own Fabric and
+Tor checks, and apply-once. Per-setting live apply moved into
+`LiveRelay#_applySettingLive` so `PUT /settings/:name` and setup share it.
+
+**Tested:** unit, relay (HTTP + CLI against a running relay and an offline
+Store), and UI tests. **Not tested:** the walkthrough in the packaged desktop
+app or on Android, and `--desktop` against a real desktop store.
+
+**Retro.** The plan must write `seedsOffered` before `peers`: the peer refresh
+after a roster write would otherwise add the public hubs back. An unsaved
+roster and a saved empty one mean different things and must compare unequal.
+
+---
+
+## Star Citizen 5.0 game telemetry (setup walkthrough, local only)
+**Date:** 2026-12-20 · branch `feature/rsi` (staged; owner commits)
+
+Desktop reads Alpha 5.0's `sc.game.telemetry.v1` service after a four-step
+walkthrough (disclosure → turn on in game → passphrase → load in), with a
+one-time dashboard prompt. It keeps a live summary and a local journal (kept forever since 2026-12-30)
+of derived events (spawn/death/downed, vehicle, quantum travel, location,
+jurisdiction, CrimeStat, aUEC, contract). Nothing leaves the computer and no
+game actions are sent (proposed D-023). Zero new dependencies: `http2` plus a
+schema-table protobuf decoder. Tested against a mock service that follows the
+SDK docs (`tests/relay/telemetry.test.js`). **Not yet run against a live 5.0
+client.**
+
+---
+
+## Linked signers (delegation) replace device links
+**Date:** 2026-10-30 · branch `feature/passport-v2` (staged; owner commits)
+
+Hard cutover across `@fabric/core`, `@fabric/http`, Hub, Passport, and this
+app (D-022). Linking is delegation: an invitation (`DELEGATION_LINK_OFFER`), a
+six-digit code matched on both screens, then grants with scopes (`identity`,
+`passport`, `message`) and revokes — all signed Fabric frames each app keeps
+in its own store (`services/GoonDelegation.js`). Signing requests from a
+linked signer become Notifications rows with Sign / Decline. The identity
+cluster now folds mutual `identity` grants (`functions/identityCluster.js`),
+gossiped as `DelegationShare`; `DeviceDataShare` account sync is gated on it
+as before. User copy says "linked signers" / "apps", not "devices".
+
+**Retro:** the tests that still used the old cross-sign helpers had been
+failing at load, which hid a real bug: `PassportSignIn` called the removed
+`passportStatus`; it now awaits `probePassport` (the `PASSPORT_HELLO`
+handshake). The relay fixture identities in `tests/relay/fixtures` still
+expect pre-`m/7777'` pubkeys and fail against current core; that predates this
+change and needs its own fixture refresh.
+
+---
+
 ## When you fly on own profile
 **Date:** 2026-08-21 · branch `feature/rsi`
 

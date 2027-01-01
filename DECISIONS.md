@@ -8,6 +8,237 @@ What runs: [`AGENTS.md`](AGENTS.md) §3–§4. D-002 removed a heavyweight *tran
 
 ---
 
+## D-026 — Members hand each other the chat they missed
+**Date:** 2026-12-29 · **Status:** Proposed
+
+**Decision:** On connecting, and every 15 minutes, a node publishes a
+`ChatSyncRequest` per group naming the messages it has (hash prefixes). A member
+with others answers with `ChatSyncReply`: the authors' own signed frames from the
+group journal, sealed to the one who asked. Direct messages work the same way
+under the GoonCitizen contract, answered by their author only. Thirty days back
+by itself; scrolling back in Chat asks for older ones a page at a time, with a
+`before` time in the request. A member gets messages from after they joined. The public channel is not kept.
+
+**Why:** no server has to store anyone's chat, a member cannot alter or invent
+another's words, and nodes on the way cannot read the replies.
+
+**Cost:** somebody who has the messages must be online. An always-on node that is
+a member of the group closes that gap. Whoever asks shows that they came online.
+
+---
+
+## D-025 — Group voice call setup travels over the group contract
+**Date:** 2026-12-29 · **Status:** Proposed
+
+**Decision:** SDP/ICE goes as `GroupVoiceSignal` on the group's Fabric contract,
+sealed to one player (the participant seal of group chat) and signed by the
+sender's node. Group voice no longer calls the Hub. Audio is still direct WebRTC.
+
+**Why:** `hub.fabric.pub` delivers signals only between registered WebSockets, and
+refuses to register one without a token the app does not have, so no call could
+be set up. The
+group contract already carries who is in a room, checks membership, and signs.
+Relaying nodes, and the Hub, no longer see players' addresses.
+
+**Cost:** a call needs a Fabric path between the players. Frames are flooded, so
+addresses are bundled: about one message each way per call.
+
+---
+
+## D-024 — First-launch node operator setup, inherited from Hub
+**Date:** 2026-12-20 · **Status:** Proposed (staged, not committed; owner decides)
+
+**Context.** A new install starts with defaults and no guidance: the player
+finds Settings pages one at a time (network, sharing, Discord, snapshots,
+telemetry). Hub has a first-time setup (Onboarding + `hub setup`) and
+Sensemaker inherits it. GoonCitizen composes Fabric types and does not
+subclass Hub (AGENTS.md), so it can't inherit the class.
+
+**Decision.** Add a node operator setup that inherits Hub's setup where it
+carries over, and runs once at first launch after the identity exists:
+- the same checks route and row shape (`GET /services/setup/checks`), with
+  Hub's own Fabric-environment and Tor checks taken from the installed
+  `@fabric/hub`; Bitcoin Core is not required here;
+- Hub's step order (Welcome → System → Node → …) and apply-once rule
+  (409 once configured unless `force`), with a Review step listing every
+  change first;
+- answers are existing settings, canonicalized by `settingsStore.putSetting`,
+  applied live through the code `PUT /settings/:name` uses; a `nodeSetup`
+  marker plays `IS_CONFIGURED`;
+- presets fill the later steps (player, org operator, public node, offline);
+  nothing is shared unless the player or the preset turns it on;
+- `npm run setup` asks the same questions in a terminal, like `hub setup`.
+
+Telemetry consent stays in its walkthrough (D-023). Secrets never come back
+in a response or CLI output.
+
+**Open for the owner.**
+- Hub does not export `functions/hubSystemChecks` yet; this tree loads it
+  from Hub's package folder. Exporting it (and perhaps a framework-free
+  setup step model) from Hub would make the inheritance an API.
+- Hosted relays stay environment-configured; should `npm run setup` also
+  write a `.env` for `SC_MODE=server`, as Sensemaker's setup does?
+- Should Bitcoin and Files (`settings/local.js` today) join setup?
+
+## D-023 — Star Citizen 5.0 game telemetry: opt-in, read-only, shared with the logs
+**Date:** 2026-12-20, amended 2026-12-21 · **Status:** Proposed (staged, not committed; owner decides)
+
+**Amendment (2026-12-21, owner decision):** derived telemetry events now join
+the general event store (`state.telemetry`) and, when the player shares logs
+(`shareLogsGlobal`, or a peer's `shareLogs`), the `SCEventBatch` uplink as
+the `telemetry` collection, like any Game.log event. Peers ingest them under
+the same field whitelist (`functions/telemetryShare.js`: kind, time, player,
+ship, quantum destination and ETA, location names, jurisdiction, CrimeStat,
+aUEC changes, tracked contract; no positions, vitals or ship systems). Turning
+sharing on also sends the recorded journal (newest 1000). The live summary,
+the passphrase, and the journal files stay on the computer, telemetry is not
+folded into Game.log history (no double-counted deaths), and it still never
+calls `TriggerGameAction`. The disclosure says so, and its version went to 2,
+so consent given under the old "never shared" wording is asked again.
+**This departs from the Star Citizen Developer Terms §5**, which keep
+telemetry on the player's device unless RSI's documentation expressly
+permits the transfer and the player enables it, and forbid pooling telemetry
+across players. The player-enabled half holds; RSI's documentation names no
+such transfer, and peers keeping each other's events is pooling. The text
+below records the original, local-only decision.
+
+**Amendment (2026-12-30, owner decision):** the journal is kept forever, not 30
+days; the player can stop with or without deleting it. Consent is not asked again
+for this, since that would stop recording until the player answers. Telemetry that
+peers share is also saved forever, on relays too, which carries the departure from
+§5 (no pooling across players) further: before, it was gone on restart.
+
+**Decision:** GoonCitizen desktop reads the game client's
+`sc.game.telemetry.v1` gRPC service (Alpha 5.0+) once the player walks through
+setup: agree to a disclosure, turn on Game Telemetry in the game, paste the
+passphrase. What it reads stays on that computer: a live panel plus an
+optional 30-day journal of events derived from the frames. It is never
+gossiped, shared with groups, sent to Discord or a relay, synced to linked
+signers, or folded into Game.log history. It never calls `TriggerGameAction`.
+The transport is Node `http2` with hand-written gRPC framing and a schema-table
+protobuf decoder, with no new dependencies (§6).
+
+**Why:** the telemetry gives live state (ship, vitals, location, contract,
+quantum travel, aUEC) the Game.log lacks. CIG's SDK licence (§4–5) allows a
+tool to connect only if the player controls each action, the data stays on
+the player's device, and nothing pools players. GoonCitizen's mesh features
+would cross that line if telemetry flowed into them, so it gets its own lane.
+
+**Open for the owner:** (1) the schema tables are an adaptation of CIG's
+`.proto` under the Star Citizen Developer Terms, a separate licence from MIT
+(shipped in `docs/licenses/`). (2) That licence covers free, non-commercial
+projects; the paid Files catalog and mission escrow need a look. (3) The
+licence wants a named support and privacy contact before install; the
+disclosure only points at the issue tracker. (4) The developer must accept
+the terms. Details: `docs/STAR-CITIZEN-TELEMETRY.md`.
+
+---
+
+## D-022 — Linked signers: a delegation protocol on Fabric Messages (supersedes D-013)
+**Date:** 2026-10-30 · **Status:** Adopted on `feature/passport-v2` (owner cuts the release)
+
+**Decision:** Linking Passport, a Hub, GoonCitizen desktop / Android, or any
+other app is **delegation** (spec: `@fabric/core` `docs/DELEGATION.md`), built
+only from signed Fabric Messages, with no support for the D-013 device-link
+flow. The linked participants are **linked signers**, not "devices": each keeps
+its own key and its own message store, and none holds another's.
+
+1. **Pairing** — one app shows an invitation (`DELEGATION_LINK_OFFER`, a
+   `fabric:` frame naming an allowlisted rendezvous Hub, `https://relay.goon.vc`
+   by default) and the other takes it (paste or QR). The rendezvous
+   (`/delegations`, keyless; this relay hosts one) carries the answer and
+   reveal; both screens show the same six-digit code, and the player matches
+   it before either side grants anything. Passport on the same computer pairs
+   over the loopback delegate (`@fabric/http` `fabricDelegate`) and the
+   native dialog confirms.
+2. **Grants** — `DELEGATION_GRANT` frames, each signed by the grantor, name the
+   grantee and scopes: `identity` (act as this player), `passport` (answer
+   Passport sign-ins), `message` (ask for signatures). `DELEGATION_REVOKE`
+   ends one; a replayed revoked grant stays revoked.
+3. **Requests** — a grantee asks with `DELEGATION_REQUEST` (loopback, or the
+   mailbox `/services/delegation/mailbox` on a Hub). Nothing signs on its own:
+   the request becomes a Notifications row with Sign / Decline and a desktop
+   toast, and Sign answers with `DELEGATION_RESULT`. A Hub may answer by rules
+   its operator sets.
+4. **One player** — mutual unrevoked `identity` grants make one actor
+   (`functions/identityCluster.js`); grants and revokes are gossiped as
+   GoonCitizen `DelegationShare`, and account sync (`DeviceDataShare`) is
+   gated on that cluster.
+
+Removed: `/device-links`, `fabric://link`, `IdentityCrossSign` /
+`IdentityCrossSignRevoke`, `/identity/cross-sign`, the local signer routes
+`/services/fabric/identity|sign|link`, `components/DeviceLinkModal.js`, and the
+`#devices` page (old links open `#signers`).
+
+**Why:** Device links only proved two keys belonged together; every other
+cross-app job (Passport sign-ins through the desktop, signing for a group
+wallet, a Hub signing by rule) needed its own endpoint and its own trust
+check. One grant / request / result protocol covers them, every step is a
+frame any participant can verify and keep, and revocation is a frame too.
+User copy says "linked signers" because the participants are apps and
+services, not hardware.
+
+**Consequences:** existing device links do not carry over; players link again
+once. Passport and Hub must ship the same cutover (`@fabric/core`,
+`@fabric/http`, Hub, Passport move together).
+
+---
+
+## D-021 — Passport v2 sign-in (supersedes D-011)
+**Date:** 2026-10-26 · **Status:** Adopted on `feature/passport-v2` (owner cuts the release)
+
+**Decision:** Websites sign players in with **Passport v2** (spec: `@fabric/core`
+`docs/PASSPORT.md`), with no support for the D-011 flow. LiveRelay mounts it
+through `functions/liveRelayPassport.js` on `@fabric/http`
+`passportRelyingParty` + `passportHttp`:
+
+1. **Challenge** — `POST /sessions/challenges` returns a signed
+   `PASSPORT_CHALLENGE` for a **pinned** origin (loopback on the relay's port,
+   `https://<FABRIC_PUBLIC_HOST>`, `settings.passport.origins`; the `Host`
+   header never adds one) and sets the HttpOnly `fabric.passport` binding
+   cookie.
+2. **Assertion** — the page hands the challenge to Passport over a
+   `MessagePort` (`@fabric/http` `functions/passportPage`). Passport compares
+   the challenge's origin with the tab's real URL, shows the site and what is
+   shared, and signs a `PASSPORT_ASSERTION` with the identity key of the
+   chosen account on the challenge's network — or, once the GoonCitizen
+   desktop is linked, asks it to sign (`POST /services/fabric/sign`,
+   `PASSPORT_SIGN_REQUEST`, native dialog, signer `gooncitizen`).
+3. **Session** — `POST /sessions { assertion }` redeems once with the binding
+   cookie and sets the HttpOnly `fabric.session` cookie. A cookie counts for a
+   write only from the origin it was issued for.
+4. **Native clients** (desktop and Android signing in to a relay themselves,
+   `functions/fabricLoginClient.js`) send `X-Fabric-Native: 1` and no
+   `Origin`, get the binding secret in the challenge body, return it in
+   `X-Fabric-Binding`, and get a Bearer token kept in memory.
+
+Removed: `fabric://login`, `/sessions/:id/signatures`, session polling,
+`delegationToken` / `fabric.delegation`, `components/SiteLogin.js`,
+`components/FabricLoginModal.js`, and the desktop's in-app approval modal.
+
+**Why:** a review of D-011 found it could be phished. A `fabric://login`
+link carries the site's own claim of who it is, and the desktop can't see
+which page launched it, so a hostile page could get a player's login for
+another site. The completion body wasn't bound to the browser that started
+it, and the delegation token was a long-lived bearer kept in `localStorage`.
+v2 binds each sign-in to an origin the browser vouches for and to the
+browser that asked, and the page never holds a token.
+
+**Consequences / guardrails:**
+- The xpub is never shared without consent; sign-in carries only the
+  identity public key of the chosen account.
+- Sessions last 8 h and live in memory: a relay restart signs everyone out.
+- The local signer pins Chrome builds of Passport by id
+  (`FABRIC_PASSPORT_EXTENSION_IDS` / `settings.fabricSigner.extensionIds`);
+  any Firefox build may ask. Linking shows a six-digit code on both sides.
+  It is mounted only under Electron (never `SC_MODE=server`, Android, or a
+  CLI relay).
+- Identity files from before v2 can't be read; players restore from their
+  seed.
+- Device-link (D-013) stays a separate contract.
+
+---
+
 ## D-020 — Fabric Message parents are a hash chain
 **Date:** 2026-08-20 · **Status:** Adopted (originate now; inbound zeros still accepted)
 
@@ -53,6 +284,11 @@ HTTP origin; clipboard/QR portability across installs.
 - Prefer `POST …/groups/:id/share` and invite responses’ `protocolUrl`.
 - Do not invent `fabric://group?…` query schemes — opaque Message is enough.
 - Invitation strings expire (default 7 days). Legacy clips without `expiresAt` stay valid.
+- **Amended 2026-10-24:** a clip is exactly core `encodeFabricUri` output
+  (`fabric:` + base64url of one signed frame) and is read only with core
+  `decodeFabricUri`. The `fabricShareEncoding` setting, raw hex/base64 paste,
+  and the `protocolUrlHex` / `protocolUrlBase64` / `messageBase64` response
+  fields are gone; HTTP carries `protocolUrl` only.
 
 ---
 
@@ -224,7 +460,7 @@ meet that bar.
 ---
 
 ## D-013 — Mutual device-link attestations (separate seeds)
-**Date:** 2026-07-20 · **Amended:** 2026-08-15 · **Status:** Adopted
+**Date:** 2026-07-20 · **Amended:** 2026-08-15 · **Status:** Superseded by D-022 (2026-10-30)
 
 **Decision:** Passport, Hub browser identity, GoonCitizen desktop, and GoonCitizen Android each keep **their own seed**. Cross-app trust is a **mutual Schnorr attestation** over a Hub / LiveRelay rendezvous (`/device-links`), not a shared mnemonic.
 
@@ -330,7 +566,7 @@ Group a Hub-compatible convergent policy.
 ---
 
 ## D-011 — Client-signed Fabric site login (Passport ↔ desktop)
-**Date:** 2026-07-20 · **Status:** Adopted
+**Date:** 2026-07-20 · **Status:** Superseded by D-021 (Passport v2); kept for history
 
 **Decision:** Websites (e.g. `relay.goon.vc`) authenticate players with a
 **client-signed** Fabric login session. GoonCitizen desktop and Fabric Passport
@@ -369,6 +605,11 @@ share one REST contract so either can complete sign-in.
   registered / default-app wins; document for operators.
 - Secrets stay in Electron main / Passport session memory; renderer only
   approves or rejects.
+- **Amended 2026-10-24:** the completion body is a signed core
+  `SiteLoginResponse` frame, `{ fabric: "fabric:…" }` (signer `gooncitizen`
+  for desktop / Android, `passport` for the extension), checked against the
+  session's own origin and nonce. LiveRelay refuses the JSON
+  `{ signature, pubkeyHex, identity }` body in step 2.
 
 ---
 

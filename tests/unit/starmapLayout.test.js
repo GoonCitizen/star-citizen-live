@@ -40,6 +40,26 @@ test('layoutSystem plots QT destRows without dropping hotspot layer', () => {
     'expected outposts/stations on the map layer');
 });
 
+test('layoutSystem keeps overlay contact marks', () => {
+  const layout = starmapLayout.layoutSystem('STANTON', {
+    includeHotspots: false,
+    members: [
+      { nickname: 'Ace', pubkey: 'p1', mark: 'primary', location: { name: 'Area18' } },
+      { nickname: 'Bea', pubkey: 'p2', mark: 'member', location: { name: 'Daymar' } },
+      { nickname: 'Cy', pubkey: 'p3', mark: 'hostile', location: { name: 'Area18' } }
+    ]
+  });
+  const ace = layout.members.find((m) => m.label === 'Ace');
+  const bea = layout.members.find((m) => m.pubkey === 'p2');
+  const cy = layout.members.find((m) => m.label === 'Cy');
+  assert.equal(ace && ace.mark, 'primary');
+  assert.equal(bea && bea.mark, 'member');
+  assert.equal(cy && cy.mark, 'hostile');
+  assert.ok(ace && bea && Number.isFinite(ace.nx) && Number.isFinite(bea.nx));
+  assert.ok(Math.abs(ace.nx - cy.nx) > 0.005 || Math.abs(ace.ny - cy.ny) > 0.005,
+    'two contacts at one place should not stack');
+});
+
 test('layoutGalaxy plots systems and jump edges', () => {
   const galaxy = starmapLayout.layoutGalaxy();
   assert.ok(galaxy.systems.length >= 2);

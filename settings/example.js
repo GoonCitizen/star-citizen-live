@@ -39,7 +39,7 @@ module.exports = {
     port: 7777,
     // Peer bind — default 0.0.0.0; pin NIC with FABRIC_INTERFACE=65.21.231.149
     // interface: process.env.FABRIC_INTERFACE || '0.0.0.0',
-    peers: ['hub.fabric.pub:7777', 'relay.goon.vc:7777']
+    peers: ['hub.fabric.pub:7777', 'hub.goon.vc:7777', 'relay.goon.vc:7777']
     // Add your public seed (host:port). A saved empty list is respected.
     // Whitelabel intel desk: docs/INTELLIGENCE.md.
     // Optional public hostname for P2P_PEERING_OFFER + self-dial filter:
@@ -47,7 +47,7 @@ module.exports = {
     // FABRIC_ADVERTISE_HOST (required on relay.goon.vc so it does not dial itself).
   },
 
-  // Personal Wallet tab (Hub-backed L1). Default **off** for mesh-leaf / public
+  // Personal wallet (Hub-backed L1, in the identity menu). Default **off** for mesh-leaf / public
   // relay copies — enable in settings/local.js only when you intentionally proxy
   // /services/star-citizen/bitcoin/* to a local Hub. Public relay.goon.vc leaves
   // this false (see docs/PRODUCTION.md).
@@ -61,16 +61,31 @@ module.exports = {
     adminTokenFile: process.env.FABRIC_HUB_ADMIN_TOKEN_FILE || null
   },
 
+  // Mission reward escrow. Without an rpc, rewards are ledger records only.
+  // With a regtest / signet bitcoind, a mission's reward is escrowed in a
+  // k-of-n P2WSH address over its authorities' keys and paid out from the
+  // mission page (the desktop signs with the unlocked authority identity).
+  // rpc: 'http://user:password@127.0.0.1:18443' (or env SC_PAYOUTS_RPC), or
+  //      { url: 'http://127.0.0.1:18443', cookieFile: '~/.bitcoin/regtest/.cookie' }.
+  payouts: {
+    enable: true,
+    ledger: true,
+    network: 'regtest',
+    rpc: process.env.SC_PAYOUTS_RPC || null
+  },
+
   // Files tab — this node's local document catalog (not hub.fabric.pub).
   // Off by default; set enable: true in settings/local.js (Advanced mode) to
   // browse / create / publish. Chat 📎 attach always writes here.
-  // defaultPriceSats: floor for tiny files / chat attach (default 25).
+  // defaultPriceSats: floor for tiny files / chat attach (default 716).
   // satsPerKiB: list price scales with content size (storage + P2P blob transfer).
-  //   1 sat/KiB → a 100 MiB installer lists at ~102400 sats; chat still floors at
-  //   defaultPriceSats. Set 0 to use a flat defaultPriceSats only.
+  //   Set 0 to use a flat defaultPriceSats only.
+  // Every paid price (the document, and each ~24 KiB blob of a packed one) is
+  // at least 716 sats — the smallest HTLC that settles on Bitcoin mainnet — so
+  // a packed 100 MiB installer lists at ~3.1M sats. Use 0 to publish free.
   documents: {
     enable: false,
-    defaultPriceSats: 25,
+    defaultPriceSats: 716,
     satsPerKiB: 1
   },
 

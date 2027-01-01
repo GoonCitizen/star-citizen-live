@@ -31,6 +31,8 @@ const {
   summarizeInventory,
   clickByTitle,
   closeOverlays,
+  clickGearItem,
+  openSettingsSection,
   clickGroupTab,
   clickRowText
 } = require('../helpers/sandbox');
@@ -96,6 +98,21 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     return true;
   }
 
+  /** Settings → Network on one of its parts (`Connection`, `Peers`, `Messages`). */
+  async function openNetwork (part) {
+    return await openSettingsSection(sandbox.browser, 'Network') &&
+      await waitForSelector(sandbox.browser, '.st-tab', 4000) &&
+      clickByText(sandbox.browser, part, '.st-tab');
+  }
+
+  /** The personal wallet, from the balance in the identity flyout. */
+  async function openWallet () {
+    return await waitForSelector(sandbox.browser, 'button.idchip', 8000) &&
+      await clickByText(sandbox.browser, '🔑', 'button.idchip') &&
+      await waitForSelector(sandbox.browser, '.id-wallet', 4000) &&
+      clickByText(sandbox.browser, 'Wallet', '.id-wallet');
+  }
+
   it('loads the dashboard shell with Home', async (t) => {
     if (!requireReady(t)) return;
     const title = await sandbox.browser.evaluate(() => document.title);
@@ -112,9 +129,9 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     if (!requireReady(t)) return;
     assert.ok(await clickTab(sandbox.browser, 'Home'), 'Home tab');
     await sleep(300);
-    assert.ok(await clickTab(sandbox.browser, 'Missions'), 'Missions');
+    assert.ok(await clickTab(sandbox.browser, 'Missions', '.home-views button.tab'), 'Missions');
     assert.ok(await waitForBodyText(sandbox.browser, /Mission outcomes|By mission type|no activity/i, 8000));
-    assert.ok(await clickTab(sandbox.browser, 'Pilots'), 'Pilots');
+    assert.ok(await clickTab(sandbox.browser, 'Pilots', '.home-views button.tab'), 'Pilots');
     await sleep(200);
     assert.ok(await clickTab(sandbox.browser, 'Home'), 'return Home');
   });
@@ -152,7 +169,9 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
 
   it('opens Fleets and creates a named fleet', async (t) => {
     if (!requireReady(t)) return;
-    assert.ok(await clickTab(sandbox.browser, 'Fleets'), 'Fleets tab');
+    assert.ok(await clickTab(sandbox.browser, 'Groups'), 'Groups tab');
+    await sleep(200);
+    assert.ok(await clickTab(sandbox.browser, 'Fleets', '.group-views button.tab'), 'Fleets view');
     assert.ok(await waitForBodyText(sandbox.browser, /Your fleets|Fleet /, 8000));
     assert.ok(await fillByPlaceholder(sandbox.browser, 'New fleet name', 'Sandbox fleet'));
     await sleep(250);
@@ -171,16 +190,13 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     assert.ok(await waitForBodyText(sandbox.browser, 'hello from sandbox', 10000));
   });
 
-  it('opens Wallet and Network → Peers', async (t) => {
+  it('opens Wallet and Settings → Network → Peers', async (t) => {
     if (!requireReady(t)) return;
-    const wallet = await clickTab(sandbox.browser, 'Wallet');
-    if (wallet) {
-      assert.ok(await waitForBodyText(sandbox.browser, /Refresh|Wallet|receive|No groups yet/i, 8000));
-    }
-    assert.ok(await clickTab(sandbox.browser, 'Network'), 'Network');
-    assert.ok(await waitForBodyText(sandbox.browser, /Feed|Live Game\.log/i, 8000));
-    assert.ok(await clickTab(sandbox.browser, 'Peers'), 'Peers subview');
-    assert.ok(await waitForBodyText(sandbox.browser, /Add peer|Fabric|identity/i, 8000));
+    assert.ok(await openWallet(), 'Wallet from the identity flyout');
+    assert.ok(await waitForBodyText(sandbox.browser, 'Personal wallet', 8000));
+    assert.ok(await openNetwork('Peers'), 'Settings → Network → Peers');
+    assert.ok(await waitForBodyText(sandbox.browser, 'Add peer', 8000));
+    await closeOverlays(sandbox.browser);
   });
 
   it('opens Notifications from the bell', async (t) => {
@@ -191,7 +207,7 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
 
   it('enables Advanced mode in Settings and opens Files', async (t) => {
     if (!requireReady(t)) return;
-    assert.ok(await clickByText(sandbox.browser, '⚙️', 'button.gear, button'), 'gear');
+    assert.ok(await openSettingsSection(sandbox.browser, 'General'), 'Settings → General');
     assert.ok(await waitForBodyText(sandbox.browser, 'Advanced mode', 8000));
     const toggled = await sandbox.browser.evaluate(() => {
       const labels = Array.from(document.querySelectorAll('label'));
@@ -297,12 +313,9 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
       ['Home', null],
       ['Groups', null],
       ['Missions', null],
-      ['Fleets', null],
+      ['Groups', 'Fleets'],
       ['Chat', null],
-      ['Wallet', null],
-      ['Network', 'Feed'],
-      ['Network', 'Peers'],
-      ['Network', 'Messages'],
+      ['Groups', 'Treasuries'],
       ['Files', null]
     ];
     const dump = [];
@@ -316,13 +329,16 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     }
     for (const [tab, sub] of views) {
       await clickTab(sandbox.browser, tab, '.header-nav button.tab');
-      if (sub) await clickTab(sandbox.browser, sub, '.network-nav button.tab');
+      if (sub) assert.ok(await clickTab(sandbox.browser, sub, '.network-nav button.tab'), sub);
       await capture(sub ? (tab + '/' + sub) : tab);
     }
 
+    assert.ok(await openWallet(), 'Wallet');
+    await capture('Wallet');
+
     await clickTab(sandbox.browser, 'Home', '.header-nav button.tab');
     await sleep(200);
-    for (const label of ['Missions', 'Quantum', 'Pilots', 'Activity Tree', 'Parser rules']) {
+    for (const label of ['Live feed', 'Missions', 'Quantum', 'Pilots', 'Activity Tree', 'Parser rules']) {
       const hit = await clickTab(sandbox.browser, label, '.home-views button.tab');
       if (!hit) continue;
       await capture('Home/' + label);
@@ -349,7 +365,7 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
       await clickByTitle(sandbox.browser, 'Close settings');
     }
 
-    await clickByTitle(sandbox.browser, 'Paste a group invite');
+    await clickGearItem(sandbox.browser, 'Import invite or share…');
     await sleep(250);
     await capture('Import modal');
     await clickByText(sandbox.browser, 'Cancel');
@@ -358,8 +374,14 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     await capture('Notifications');
     await closeOverlays(sandbox.browser);
 
-    await clickByText(sandbox.browser, '⚙️', 'button.gear');
-    await capture('Settings');
+    for (const section of ['General', 'Privacy', 'Notifications', 'Voice', 'Game & overlay', 'Discord', 'Network', 'About']) {
+      if (!await openSettingsSection(sandbox.browser, section)) continue;
+      await capture('Settings/' + section);
+    }
+    for (const part of ['Connection', 'Peers', 'Messages']) {
+      assert.ok(await openNetwork(part), part);
+      await capture('Settings/Network/' + part);
+    }
     await closeOverlays(sandbox.browser);
 
     await clickTab(sandbox.browser, 'Chat', '.header-nav button.tab');
@@ -397,12 +419,12 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
       }
     }
 
-    await clickTab(sandbox.browser, 'Network', '.header-nav button.tab');
-    await clickTab(sandbox.browser, 'Messages', '.network-nav button.tab');
+    assert.ok(await openNetwork('Messages'), 'Messages');
     await sleep(200);
     await clickByText(sandbox.browser, 'Pause capture');
-    await capture('Network/Messages/paused');
+    await capture('Settings/Network/Messages/paused');
     await clickByText(sandbox.browser, 'Resume capture');
+    await closeOverlays(sandbox.browser);
 
     const outDir = path.join(__dirname, '../../reports');
     fs.mkdirSync(outDir, { recursive: true });
@@ -580,8 +602,8 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
   it('opens Wallet Send and the advanced constructor', async (t) => {
     if (!requireReady(t)) return;
     await closeOverlays(sandbox.browser);
-    assert.ok(await clickTab(sandbox.browser, 'Wallet'), 'Wallet');
-    assert.ok(await waitForBodyText(sandbox.browser, /Personal wallet|Refresh|Send/, 8000));
+    assert.ok(await openWallet(), 'Wallet');
+    assert.ok(await waitForBodyText(sandbox.browser, 'Personal wallet', 8000));
     assert.ok(await clickByText(sandbox.browser, 'Send'), 'Send');
     assert.ok(await waitForBodyText(sandbox.browser, /Send to|bcrt1|Advanced constructor/, 8000));
     const navigating = sandbox.browser.waitForNavigation({ waitUntil: 'load', timeout: 20000 }).catch(() => null);
@@ -595,11 +617,11 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     assert.ok(await waitForMainUI(sandbox.browser, 15000));
   });
 
-  it('filters the Network feed and opens Messages plus Peers Inspect', async (t) => {
+  it('filters the live feed and opens Messages plus Peers Inspect', async (t) => {
     if (!requireReady(t)) return;
     await closeOverlays(sandbox.browser);
-    assert.ok(await clickTab(sandbox.browser, 'Network'), 'Network');
-    assert.ok(await clickTab(sandbox.browser, 'Feed'), 'Feed');
+    assert.ok(await clickTab(sandbox.browser, 'Home'), 'Home');
+    assert.ok(await clickTab(sandbox.browser, 'Live feed', '.home-views button.tab'), 'Live feed');
     assert.ok(await waitForBodyText(sandbox.browser, /Live feed|Copy all|My logs/, 8000));
     const chatChip = await sandbox.browser.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('.live-stream button.chip, button.chip'))
@@ -610,14 +632,10 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     });
     assert.ok(chatChip, 'Chat category chip');
     await sleep(200);
-    assert.ok(await clickTab(sandbox.browser, 'Network'), 'Network still');
-    const messages = await clickTab(sandbox.browser, 'Messages');
-    if (messages) {
-      assert.ok(await waitForBodyText(sandbox.browser, /Fabric messages|AMP wire|No Fabric Messages/, 8000));
-    }
-    assert.ok(await clickTab(sandbox.browser, 'Network'), 'Network for Peers');
-    assert.ok(await clickTab(sandbox.browser, 'Peers'), 'Peers');
-    assert.ok(await waitForBodyText(sandbox.browser, /Inspect|Add peer|Fabric Network/, 8000));
+    assert.ok(await openNetwork('Messages'), 'Messages');
+    assert.ok(await waitForBodyText(sandbox.browser, /Fabric messages|No Fabric Messages/, 8000));
+    assert.ok(await openNetwork('Peers'), 'Peers');
+    assert.ok(await waitForBodyText(sandbox.browser, 'Add peer', 8000));
     const inspected = await clickByText(sandbox.browser, 'Inspect');
     if (inspected) {
       await sleep(400);
@@ -649,7 +667,7 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     }
   });
 
-  it('opens My profile When you fly and starts Add a device', async (t) => {
+  it('opens My profile When you fly and shows Linked signers', async (t) => {
     if (!requireReady(t)) return;
     await closeOverlays(sandbox.browser);
     await gotoReady(sandbox.browser, ctx.origin + '/');
@@ -666,13 +684,8 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
       await clickByText(sandbox.browser, 'Identity');
     if (!openedIdentity) t.skip('Identity flyout action missing');
     await sleep(200);
-    const addDevice = await sandbox.browser.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('button'))
-        .find((el) => String(el.textContent || '').trim() === 'Add a device');
-      if (!btn) return { found: false };
-      return { found: true, disabled: !!btn.disabled };
-    });
-    assert.ok(addDevice.found, 'Add a device control');
+    assert.ok(await waitForBodyText(sandbox.browser, 'Add a signer', 8000), 'Linked signers: Add a signer');
+    assert.ok(await waitForPlaceholder(sandbox.browser, 'fabric:… invitation', 4000), 'invitation field');
     await closeOverlays(sandbox.browser);
     const reopenedChip = await sandbox.browser.evaluate(() => {
       const chip = document.querySelector('button.idchip, button.pill.idchip');
@@ -699,18 +712,21 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
   it('opens Settings Discord and Snapshots sections', async (t) => {
     if (!requireReady(t)) return;
     await closeOverlays(sandbox.browser);
-    assert.ok(await clickByText(sandbox.browser, '⚙️', 'button.gear, button'), 'gear');
-    assert.ok(await waitForBodyText(sandbox.browser, /Discord bot|Snapshots|Advanced mode/, 8000));
-    const text = await bodyText(sandbox.browser);
-    assert.match(text, /Discord/);
-    assert.match(text, /Snapshots/);
+    await gotoReady(sandbox.browser, ctx.origin + '/');
+    assert.ok(await waitForMainUI(sandbox.browser, 15000));
+    assert.ok(await openSettingsSection(sandbox.browser, 'Discord'), 'Settings → Discord');
+    assert.ok(await waitForBodyText(sandbox.browser, 'Discord bot', 8000));
+    assert.ok(await openSettingsSection(sandbox.browser, 'Game & overlay'), 'Settings → Game & overlay');
+    assert.ok(await waitForBodyText(sandbox.browser, 'Snapshots', 8000));
     await closeOverlays(sandbox.browser);
   });
 
   it('filters Fleets to Mine and opens a catalog sample', async (t) => {
     if (!requireReady(t)) return;
     await closeOverlays(sandbox.browser);
-    assert.ok(await clickTab(sandbox.browser, 'Fleets'), 'Fleets');
+    assert.ok(await clickTab(sandbox.browser, 'Groups'), 'Groups tab');
+    await sleep(200);
+    assert.ok(await clickTab(sandbox.browser, 'Fleets', '.group-views button.tab'), 'Fleets');
     assert.ok(await waitForBodyText(sandbox.browser, /Your fleets|Sandbox fleet/, 8000));
     assert.ok(await clickByText(sandbox.browser, 'Mine'), 'Mine');
     await sleep(200);
@@ -728,7 +744,7 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     await closeOverlays(sandbox.browser);
     await gotoReady(sandbox.browser, ctx.origin + '/');
     assert.ok(await waitForMainUI(sandbox.browser, 15000));
-    assert.ok(await clickByTitle(sandbox.browser, 'Paste a group invite'), 'Import…');
+    assert.ok(await clickGearItem(sandbox.browser, 'Import invite or share…'), 'Import…');
     assert.ok(await waitForBodyText(sandbox.browser, /Join a group|fabric:|Import/, 8000));
     assert.ok(await clickByText(sandbox.browser, 'Cancel'), 'close import');
     await sleep(150);
@@ -867,11 +883,10 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     assert.ok(await waitForBodyText(sandbox.browser, /Hangar crew/, 8000));
   });
 
-  it('fills Add peer and refreshes Wallet group Taproot', async (t) => {
+  it('fills Add peer and refreshes the group treasuries', async (t) => {
     if (!requireReady(t)) return;
     await closeOverlays(sandbox.browser);
-    assert.ok(await clickTab(sandbox.browser, 'Network'), 'Network');
-    assert.ok(await clickTab(sandbox.browser, 'Peers'), 'Peers');
+    assert.ok(await openNetwork('Peers'), 'Peers');
     assert.ok(await fillByPlaceholder(sandbox.browser,
       'hub.fabric.pub:7777 or pubkey@host:port',
       '127.0.0.1:17777'), 'peer url');
@@ -883,11 +898,13 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
       return !!(btn && !btn.disabled);
     });
     assert.ok(addReady, 'Add peer enabled after URL');
-    assert.ok(await clickTab(sandbox.browser, 'Wallet'), 'Wallet');
-    assert.ok(await waitForBodyText(sandbox.browser, /Group Taproot|Sandbox Wing|Refresh/, 8000));
+    await closeOverlays(sandbox.browser);
+    assert.ok(await clickTab(sandbox.browser, 'Groups', '.header-nav button.tab'), 'Groups');
+    assert.ok(await clickTab(sandbox.browser, 'Treasuries', '.group-views button.tab'), 'Treasuries');
+    assert.ok(await waitForBodyText(sandbox.browser, /federation vault|Sandbox Wing|Refresh/, 8000));
     assert.ok(await clickByText(sandbox.browser, 'Refresh'));
     await sleep(250);
-    assert.ok(await waitForBodyText(sandbox.browser, /Sandbox Wing|Taproot|No groups yet|mode /, 8000));
+    assert.ok(await waitForBodyText(sandbox.browser, /Sandbox Wing|federation|No groups yet|mode /, 8000));
   });
 
   it('inspects group Fabric Messages, Statechain, Activity Tree, and Codec', async (t) => {
@@ -918,8 +935,7 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
   it('pauses Network Fabric message capture', async (t) => {
     if (!requireReady(t)) return;
     await closeOverlays(sandbox.browser);
-    assert.ok(await clickTab(sandbox.browser, 'Network', '.header-nav button.tab'), 'Network');
-    assert.ok(await clickTab(sandbox.browser, 'Messages', '.network-nav button.tab'), 'Messages');
+    assert.ok(await openNetwork('Messages'), 'Messages');
     assert.ok(await waitForBodyText(sandbox.browser, /Pause capture|Resume capture|Fabric messages/, 8000));
     const paused = await clickByText(sandbox.browser, 'Pause capture');
     if (paused) {
@@ -947,7 +963,7 @@ describe('GoonCitizen dashboard Sandbox', { timeout: 300000 }, () => {
     }
     await clickByTitle(sandbox.browser, 'Close settings');
     await closeOverlays(sandbox.browser);
-    assert.ok(await clickByText(sandbox.browser, '⚙️', 'button.gear, button'), 'gear');
+    assert.ok(await openSettingsSection(sandbox.browser, 'Notifications'), 'Settings → Notifications');
     assert.ok(await waitForBodyText(sandbox.browser, /Send test notification/, 8000));
     assert.ok(await clickByText(sandbox.browser, 'Send test notification'));
     assert.ok(await waitForBodyText(sandbox.browser,

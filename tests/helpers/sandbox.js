@@ -85,7 +85,7 @@ async function startSandbox (opts = {}) {
         '--disable-setuid-sandbox',
         '--disable-dev-shm-usage',
         '--disable-gpu'
-      ],
+      ].concat(opts.args || []),
       viewport: { width: 1280, height: 900 }
     }
   });
@@ -125,8 +125,7 @@ async function injectDesktopIdentity (page, pubkey) {
           queueMicrotask(() => cb(Object.assign({}, summary)));
           return () => {};
         },
-        signEnvelope: async () => ({ error: 'sandbox: signing not available' }),
-        signMessage: async () => ({ error: 'sandbox: signing not available' })
+        signEnvelope: async () => ({ error: 'sandbox: signing not available' })
       }
     };
   }, pubkey);
@@ -370,6 +369,30 @@ async function closeOverlays (page) {
   }
 }
 
+/**
+ * Open the header ⚙ menu and pick an item (`Settings`, `Import invite or share…`).
+ * @returns {Promise<boolean>}
+ */
+async function clickGearItem (page, label) {
+  if (!await waitForSelector(page, '[role="menu"].appmenu', 200)) {
+    if (!await clickByText(page, '⚙️', 'button.gear')) return false;
+    if (!await waitForSelector(page, '[role="menu"].appmenu', 4000)) return false;
+  }
+  return clickByText(page, label, '.appmenu [role="menuitem"]');
+}
+
+/**
+ * Open Settings from the ⚙ menu on one of its sections (`General`, `Discord`, …).
+ * @returns {Promise<boolean>}
+ */
+async function openSettingsSection (page, section) {
+  if (!await waitForSelector(page, '.st-overlay', 200)) {
+    if (!await clickGearItem(page, 'Settings')) return false;
+  }
+  if (!await waitForSelector(page, '.st-nav-item', 8000)) return false;
+  return clickByText(page, section, '.st-nav-item');
+}
+
 async function clickGroupTab (page, label) {
   return page.evaluate((want) => {
     const btn = Array.from(document.querySelectorAll('button.gp-tab'))
@@ -406,6 +429,8 @@ module.exports = {
   clickByText,
   clickByTitle,
   closeOverlays,
+  clickGearItem,
+  openSettingsSection,
   clickGroupTab,
   clickRowText,
   fillByPlaceholder,

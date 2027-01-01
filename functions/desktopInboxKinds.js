@@ -3,7 +3,8 @@
 /**
  * Desktop OS toast kinds for the GoonCitizen register inbox.
  * Aligned with Passport `NOTIFICATION_WORTHY_TYPES` high-priority ARC surfaces
- * (invites, offers, proposals) plus mission completion claims and wallet events.
+ * (invites, offers, proposals) plus mission completion claims, wallet events,
+ * and signing requests from linked signers.
  *
  * Inbox `kind` values (functions/registerInbox.js), not wire body `type` strings.
  */
@@ -20,7 +21,9 @@ const DESKTOP_INBOX_KINDS = Object.freeze([
   'MissionClaimDecision',
   'WalletEscrow',
   'WalletPayout',
-  'WalletWithdrawal'
+  'WalletWithdrawal',
+  'DelegationRequest',
+  'EventReminder'
 ]);
 
 const DESKTOP_INBOX_KIND_SET = new Set(DESKTOP_INBOX_KINDS);
@@ -52,6 +55,7 @@ function isDesktopInboxKind (kind) {
 function shouldDesktopToast (row) {
   if (!row || !isDesktopInboxKind(row.kind)) return false;
   if (row.status === 'pending' && row.actionable) return true;
+  if (row.kind === 'EventReminder') return row.status === 'pending';
   if (DESKTOP_DECISION_KIND_SET.has(row.kind) &&
       (row.status === 'accepted' || row.status === 'rejected')) {
     return true;
@@ -102,6 +106,10 @@ function desktopNotifyMeta (kind) {
       return { title: 'Wallet payout', notifyKind: 'walletpayout' };
     case 'WalletWithdrawal':
       return { title: 'Group withdrawal', notifyKind: 'walletwithdrawal' };
+    case 'DelegationRequest':
+      return { title: 'Signing request', notifyKind: 'delegationrequest' };
+    case 'EventReminder':
+      return { title: 'Event reminder', notifyKind: 'eventreminder' };
     default:
       return { title: 'Notification', notifyKind: 'inbox' };
   }

@@ -63,4 +63,83 @@ describe('groupVoiceRtc', () => {
     mesh.stop();
     assert.equal(pcs[0].closed, true);
   });
+
+  /** A mesh for `gv-me`, which joined at `at`; time only moves when told to. */
+  function setup (t, at, others = [{ webrtcPeerId: 'gv-b', joinedAt: 5 }]) {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1e6 });
+    const pcs = [];
+    const sent = [];
+    const track = { stop () {} };
+    const mesh = new VoiceMesh({
+      localPeerId: 'gv-me',
+      localMember: { webrtcPeerId: 'gv-me', joinedAt: at },
+      RTCPeerConnection: function () {
+        const pc = Object.assign(mockPC(), { ice: [], addIceCandidate: async (c) => { pc.ice.push(c); } });
+        pcs.push(pc);
+        return pc;
+      },
+      getUserMedia: async () => ({ getAudioTracks: () => [track], getTracks: () => [track] }),
+      sendSignal: async (to, signal) => { sent.push(signal); }
+    });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    return { mesh, pcs, sent, settle, sync: async () => { await mesh.syncMembers(others); await settle(); }, wait: (ms) => t.mock.timers.tick(ms) };
+  }
+
+  it('never answers someone who is not in the room', async (t) => {
+    const { mesh, pcs, sent, settle } = setup(t, 9, []);
+    await mesh.syncMembers([]);
+    await mesh.handleSignal('gv-stranger', { type: 'sdp', session: 's', call: 'c', sdp: { type: 'offer' } });
+    await settle();
+    assert.equal(pcs.length, 0);
+    assert.equal(sent.length, 0);
+  });
+
+  it('keeps setup that arrives early or out of order', async (t) => {
+    const { mesh, pcs, sent, sync } = setup(t, 9);
+    await mesh.handleSignal('gv-b', { type: 'ice', session: 's', call: 'c', candidates: ['one', 'two'] });
+    await mesh.handleSignal('gv-b', { type: 'sdp', session: 's', call: 'c', sdp: { type: 'offer' } });
+    await sync();
+    assert.deepEqual(pcs[0].ice, ['one', 'two']);
+    const answer = sent.find((s) => s.type === 'sdp');
+    assert.equal(answer.call, 'c');
+    assert.equal(answer.sdp.type, 'answer');
+  });
+
+  it('ignores the answer to an earlier try', async (t) => {
+    const { mesh, pcs, sent, sync, wait } = setup(t, 1);
+    await sync();
+    wait(13000);
+    await sync();
+    assert.equal(pcs.length, 2);
+    assert.equal(pcs[0].closed, true);
+    const [first, second] = sent.filter((s) => s.type === 'sdp').map((s) => s.call);
+    await mesh.handleSignal('gv-b', { type: 'sdp', session: 's', call: first, sdp: { type: 'answer' } });
+    assert.equal(pcs[1].remoteDescription, null);
+    await mesh.handleSignal('gv-b', { type: 'sdp', session: 's', call: second, sdp: { type: 'answer' } });
+    assert.equal(pcs[1].remoteDescription.type, 'answer');
+  });
+
+  it('calls again when the other page restarts', async (t) => {
+    const { mesh, pcs, sync } = setup(t, 1);
+    await sync();
+    await mesh.handleSignal('gv-b', { type: 'hello', session: 'one' });
+    assert.equal(pcs.length, 1, 'the first offer is still on its way');
+    pcs[0].connectionState = 'connected';
+    pcs[0].onconnectionstatechange();
+    assert.equal(mesh.stateOf('gv-b'), 'connected');
+    await mesh.handleSignal('gv-b', { type: 'hello', session: 'two' });
+    assert.equal(pcs.length, 2);
+    assert.equal(mesh.stateOf('gv-b'), 'connecting');
+  });
+
+  it('waits longer after each failure, and says when calls look blocked', async (t) => {
+    const { mesh, pcs, sync, wait } = setup(t, 1);
+    await sync();
+    for (const [ms, tries] of [[11000, 1], [2000, 2], [23000, 2], [2000, 3]]) {
+      wait(ms);
+      await sync();
+      assert.equal(pcs.length, tries);
+    }
+    assert.equal(mesh.stateOf('gv-b'), 'blocked');
+  });
 });

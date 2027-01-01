@@ -12,7 +12,7 @@ describe('Dashboard capability chrome', () => {
   it('hides Import and Settings for public visitors on liveRelay', () => {
     const dash = new Dashboard({});
     dash.state.apiRuntime = GC_UI_RUNTIME_LIVE;
-    dash.state.siteToken = null;
+    dash.state.siteSession = null;
     dash.state.identityPubkey = null;
     dash.state.online = true;
     dash.state.status = 'ok';
@@ -53,16 +53,17 @@ describe('Dashboard capability chrome', () => {
     }
   });
 
-  it('authenticated siteToken keeps Import visible', () => {
+  it('a Passport session keeps Import visible', () => {
     const dash = new Dashboard({});
     dash.state.apiRuntime = GC_UI_RUNTIME_LIVE;
-    dash.state.siteToken = 'tok';
+    dash.state.siteSession = { identity: { id: 'id1abc', pubkey: '02' + 'ab'.repeat(32) } };
     dash.state.online = true;
     dash.state.status = 'ok';
     const prev = global.window && global.window.electronAPI;
     if (global.window) global.window.electronAPI = undefined;
     try {
       assert.equal(dash.isPublicVisitor(), false);
+      dash.state.showAppMenu = true;
       const tree = dash.render();
       const importBtns = collect(tree, (n) => n && n.props && n.props['data-testid'] === 'gc-import-btn');
       assert.equal(importBtns.length, 1);

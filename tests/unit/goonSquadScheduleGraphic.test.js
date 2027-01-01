@@ -128,6 +128,29 @@ describe('goonSquadScheduleGraphic', () => {
     assert.doesNotMatch(out.svg, /<script/i);
   });
 
+  it('keeps the day columns below the header subtitle and org chips', () => {
+    for (const brand of ['goon', 'permafleet']) {
+      const { svg } = graphic.renderWeekScheduleGraphic({
+        events: FIXTURE,
+        fetchedAt: '2026-08-21T00:18:57.239Z',
+        brand
+      });
+      const rects = [...svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"[^>]*fill="(#[0-9a-f]{6})"( stroke="(#[0-9a-f]{6})")?/g)]
+        .map((m) => ({ y: Number(m[1]), h: Number(m[2]), fill: m[3], stroke: m[5] }));
+      const columnTop = Math.min(...rects.filter((r) => r.fill === '#161618').map((r) => r.y));
+      // Subtitle: 13px text, so its descenders end a few px under the baseline.
+      const subtitle = svg.match(/<text x="[\d.]+" y="([\d.]+)"[^>]*font-size="13">[^<]*day theme/);
+      assert.ok(subtitle, `${brand}: subtitle present`);
+      let headerBottom = Number(subtitle[1]) + 4;
+      // Org chips: chip fill + chip outline (monthly event cards share the fill, not the outline).
+      for (const chip of rects.filter((r) => r.fill === '#241111' && r.stroke === '#6e1010')) {
+        headerBottom = Math.max(headerBottom, chip.y + chip.h);
+      }
+      assert.ok(columnTop > headerBottom,
+        `${brand}: columns start at y=${columnTop}, header ends at y=${headerBottom}`);
+    }
+  });
+
   it('resolveBrand maps aliases to goon / permafleet', () => {
     assert.strictEqual(graphic.resolveBrand('goon').id, 'goon');
     assert.strictEqual(graphic.resolveBrand('G00N').id, 'goon');

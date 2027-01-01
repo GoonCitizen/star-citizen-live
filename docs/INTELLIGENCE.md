@@ -28,6 +28,7 @@ chat, shares, and journal live on **that** contract.
 | A quiet cell | A **private** Group. Share is clipboard-only (not mesh-flooded). Targeted Invite still relays to a pubkey. |
 | A list only you see | **Local tags** (`GET\|POST …/local-groups`) — operator-only, not a Federation org. |
 | Notes on a person | **Identity notes** (`…/notes`) — private on this node until `NoteShare` / `NoteUpdate` to a Group or peer. |
+| Places, contacts, field notes | **Map → Intel** (`…/intel`), also on each location, contact, and group page — location bookmarks (paste `/showlocation`), contact reports on a threat board (expire after 2 h by default), and notes on a place, `@Handle`, `[ORG]`, or ship. Private until shared to a Group as `IntelShare`; Export / Import as an `IntelBundle`. |
 
 The Group is the **sharing boundary** across installs (D-010). Mission
 broadcasts with group scope are membership-filtered on receive. `GroupDataShare`
@@ -143,7 +144,7 @@ module.exports = {
 | `DISCORD_BOT_TOKEN` (env) | Prefer env over `local.js`. Never commit. |
 | `http` | Dashboard. Default loopback. `SC_MODE=server` + Caddy for a hosted desk. |
 | `documents.enable` | Local Files catalog (Advanced). Chat 📎 still writes the catalog. |
-| `bitcoin.enable` | Personal Hub-wallet proxy. Off for a desk that is not paying. Group Taproot treasury is **on the Group**, not this flag ([`APPLICATION.md`](APPLICATION.md) §9). |
+| `bitcoin.enable` | Personal Hub-wallet proxy. Off for a desk that is not paying. The group federation vault is **on the Group**, not this flag ([`APPLICATION.md`](APPLICATION.md) §9). |
 | `logfile` / `SC_LOGFILE` | Game.log path. Server mode does not tail. Share of parsed events is **opt-in** (`shareLogsGlobal` / per-peer `shareLogs`, D-017). |
 | `SC_OFFICERS` | Mission-register officer allowlist (pubkeys). Empty + server mode refuses officer writes. |
 

@@ -13,7 +13,7 @@
  *                                        Fabric Peer on unless SC_FABRIC=0)
  *   SC_MODE=android node scripts/node.js mobile local node (no Game.log; Fabric Peer on)
  *
- * Public-seed operators: docs/PRODUCTION.md (nvm 24.15 + pm2).
+ * Public-seed operators: docs/PRODUCTION.md (nvm 26.15.1 + pm2).
  */
 
 const fs = require('fs');
@@ -183,6 +183,7 @@ async function relaySettings () {
     // supply settings.payouts.rpc for on-chain regtest/signet escrow.
     payouts: Object.assign(
       { enable: true, ledger: true, network: process.env.SC_BTC_NETWORK || 'regtest' },
+      process.env.SC_PAYOUTS_RPC ? { rpc: process.env.SC_PAYOUTS_RPC } : {},
       localSettings.payouts || {}
     ),
     bitcoin: Object.assign({

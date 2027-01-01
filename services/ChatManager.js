@@ -187,13 +187,10 @@ class ChatManager extends EventEmitter {
         });
       }
     }
-    const all = this.store.all('chatmessages');
-    const dmKeys = new Set();
-    for (const m of all) {
-      if (!m || !m.channel || !String(m.channel).startsWith(DM_PREFIX)) continue;
-      if (!this.canAccess(m.channel, viewer, { enforceMembership: true })) continue;
-      dmKeys.add(m.channel);
-    }
+    const byChannel = this._byChannel();
+    const keys = Array.from(byChannel.keys());
+    const dmKeys = keys.filter((key) => key.startsWith(DM_PREFIX) &&
+      this.canAccess(key, viewer, { enforceMembership: true }));
     for (const key of dmKeys) {
       const peer = this.dmPeerOf(key, viewer);
       channels.push({
@@ -203,12 +200,8 @@ class ChatManager extends EventEmitter {
         peerPubkey: peer
       });
     }
-    const discordDmKeys = new Set();
-    for (const m of all) {
-      if (!m || !m.channel || !parseDiscordDmChannel(m.channel)) continue;
-      if (!this.canAccess(m.channel, viewer, { enforceMembership })) continue;
-      discordDmKeys.add(m.channel);
-    }
+    const discordDmKeys = keys.filter((key) => parseDiscordDmChannel(key) &&
+      this.canAccess(key, viewer, { enforceMembership }));
     for (const key of discordDmKeys) {
       const peerId = parseDiscordDmChannel(key);
       channels.push({
@@ -219,9 +212,9 @@ class ChatManager extends EventEmitter {
       });
     }
     for (const ch of channels) {
-      const msgs = all.filter((m) => m.channel === ch.key);
+      const msgs = byChannel.get(ch.key) || [];
       ch.count = msgs.length;
-      ch.lastTs = msgs.reduce((max, m) => (m.ts > max ? m.ts : max), '') || null;
+      ch.lastTs = msgs.length ? (msgs[msgs.length - 1].ts || null) : null;
     }
     return channels;
   }
@@ -292,6 +285,7 @@ class ChatManager extends EventEmitter {
       ts
     };
     if (attachment) record.attachment = attachment;
+    if (data.late) record.lateAt = new Date().toISOString();
     if (data.source) record.source = data.source;
     if (data.kind) record.kind = String(data.kind).slice(0, 32);
     if (discordMessageId) record.discordMessageId = discordMessageId;
@@ -347,6 +341,7 @@ class ChatManager extends EventEmitter {
       handle: data.handle,
       ts: data.ts,
       attachment: data.attachment || null,
+      late: data.late === true,
       source
     });
     return { id: record.id, created: !before };
@@ -400,15 +395,47 @@ class ChatManager extends EventEmitter {
     return rec;
   }
 
+  /** How many messages are stored. */
+  count () {
+    let total = 0;
+    for (const rows of this._byChannel().values()) total += rows.length;
+    return total;
+  }
+
+  /**
+   * Every message grouped by channel, each group ascending by ts. The dashboard
+   * reads all channels every few seconds, so the grouping is kept until a
+   * message changes (`Store#revision`). Do not modify the arrays.
+   * @returns {Map<string, Object[]>}
+   */
+  _byChannel () {
+    const revision = typeof this.store.revision === 'function' ? this.store.revision('chatmessages') : null;
+    if (revision !== null && this._channelIndex && this._channelIndex.revision === revision) {
+      return this._channelIndex.map;
+    }
+    const map = new Map();
+    for (const m of this.store.all('chatmessages')) {
+      if (!m || !m.channel) continue;
+      const key = String(m.channel);
+      const group = map.get(key);
+      if (group) group.push(m); else map.set(key, [m]);
+    }
+    for (const group of map.values()) {
+      group.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.id < b.id ? -1 : 1));
+    }
+    this._channelIndex = { revision, map };
+    return map;
+  }
+
   /**
    * Messages in a channel, ascending by ts.
    * @param {String} channel Channel key.
-   * @param {Object} [opts] { since (ISO ts, exclusive), limit }
+   * @param {Object} [opts] { since (ISO ts, exclusive), before (ISO ts, inclusive), limit }
    */
-  list (channel, { since = null, limit = 200 } = {}) {
-    let msgs = this.store.all('chatmessages').filter((m) => m.channel === channel);
+  list (channel, { since = null, before = null, limit = 200 } = {}) {
+    let msgs = this._byChannel().get(channel) || [];
     if (since) msgs = msgs.filter((m) => m.ts > since);
-    msgs.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.id < b.id ? -1 : 1));
+    if (before) msgs = msgs.filter((m) => m.ts <= before);
     return msgs.slice(-Math.max(1, Math.min(limit, 1000)));
   }
 }

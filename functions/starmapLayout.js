@@ -111,7 +111,7 @@ function attachLocation (layout, loc) {
  * @param {string} [systemCode] default Stanton
  * @param {object} [opts]
  * @param {Array<{ slug?: string, name?: string, count?: number }>} [opts.destinations]
- * @param {Array<{ slug?: string, name?: string, label?: string }>} [opts.members]
+ * @param {Array<{ slug?: string, name?: string, label?: string, mark?: string, pubkey?: string }>} [opts.members]
  * @param {boolean} [opts.includeHotspots]
  */
 function layoutSystem (systemCode, opts = {}) {
@@ -172,11 +172,16 @@ function layoutSystem (systemCode, opts = {}) {
     const hit = locationCatalog.resolveLocation(token);
     const base = hit ? attachLocation(projected, hit) : null;
     if (!base) continue;
+    const who = hashOffset(String(m.pubkey || '') + ':' + String(m.nickname || m.label || m.name || ''));
     members.push(Object.assign({}, base, {
       kind: 'member',
+      mark: m.mark || null,
+      pubkey: m.pubkey || null,
       label: m.label || m.nickname || m.name || null,
       ship: m.ship || null,
-      destination: m.destination || null
+      destination: m.destination || null,
+      nx: Math.min(0.96, Math.max(0.04, base.nx + who.dx)),
+      ny: Math.min(0.96, Math.max(0.04, base.ny + who.dy))
     }));
   }
 

@@ -10,7 +10,7 @@
 
 let core;
 try {
-  core = require('@fabric/core/functions/applicationNamespaces');
+  core = require('@fabric/core/types/contract').namespaces;
 } catch (_) {
   core = {
     OUTER: Object.freeze({
@@ -59,6 +59,9 @@ const APP_CONTRACT_BODY_TYPES = Object.freeze({
    */
   MissionClaim: 'MissionClaim',
   MissionClaimDecision: 'MissionClaimDecision',
+  /** Join request on a peer's mission, and the creator's accept / reject. */
+  MissionApplication: 'MissionApplication',
+  MissionApplicationDecision: 'MissionApplicationDecision',
   SCEventBatch: 'SCEventBatch',
   GameStateSnapshot: 'GameStateSnapshot',
   GroupShare: 'GroupShare',
@@ -107,26 +110,37 @@ const APP_CONTRACT_BODY_TYPES = Object.freeze({
    */
   DiscordCatalogShare: 'DiscordCatalogShare',
   /**
-   * Mutual device identity cross-sign (D-013 network). Gossiped after the
-   * `/device-links` pairing ceremony so peers can union distinct device
-   * pubkeys into one actor. Not frozen into genesis messageTypes.
+   * One identity-scope `DELEGATION_GRANT` or `DELEGATION_REVOKE` frame
+   * (`{ frame }`, `@fabric/core` docs/DELEGATION.md), relayed so peers can
+   * union keys whose holders granted each other `identity`. Each frame is
+   * checked on its own; the relayer vouches for nothing. Passport is not a
+   * mesh peer, so its grants travel this way too. Not frozen into genesis
+   * messageTypes.
    */
-  IdentityCrossSign: 'IdentityCrossSign',
-  IdentityCrossSignRevoke: 'IdentityCrossSignRevoke',
+  DelegationShare: 'DelegationShare',
   /**
-   * Cluster-gated account replay after device-link. Compact packs (profile,
+   * Cluster-gated account replay between linked signers. Compact packs (profile,
    * groups, notes, local tags, bounded chat) on the GoonCitizen contract.
    * Not frozen into genesis messageTypes. Receivers apply only when the
    * signer is in the same IdentityCluster. Never carries seeds or tokens.
    */
   DeviceDataShare: 'DeviceDataShare',
   /**
-   * Federation group voice presence. Ephemeral; not frozen into genesis
-   * messageTypes and not Statechain-journaled. SDP/ICE is Hub WebRTC, not these frames.
+   * Federation group voice. Ephemeral; not frozen into genesis messageTypes
+   * and not Statechain-journaled. `GroupVoiceSignal` is call setup (SDP/ICE)
+   * sealed to its one recipient.
    */
   GroupVoiceJoin: 'GroupVoiceJoin',
   GroupVoiceLeave: 'GroupVoiceLeave',
-  GroupVoiceSpeaking: 'GroupVoiceSpeaking'
+  GroupVoiceSpeaking: 'GroupVoiceSpeaking',
+  GroupVoiceSignal: 'GroupVoiceSignal',
+  /**
+   * Chat catch-up: which recent messages a node has, and the ones it lacked,
+   * sealed to it. Under a group contract for group chat, under GoonCitizen for
+   * direct messages. Not frozen into genesis messageTypes, not journaled.
+   */
+  ChatSyncRequest: 'ChatSyncRequest',
+  ChatSyncReply: 'ChatSyncReply'
 });
 
 const CONTRACT_BODY_TYPES = Object.freeze(Object.assign(

@@ -12,6 +12,7 @@ const ActivityHeatmap = require('./ActivityHeatmap');
 const Identity = require('./Identity');
 const Settings = require('./Settings');
 const IdentityNotePanel = require('./IdentityNotePanel');
+const ContactStanding = require('./ContactStanding');
 const {
   peeringInfoForGoonCitizen,
   copyPeeringString
@@ -278,7 +279,7 @@ class ProfilePage extends React.Component {
         : null,
       cluster && cluster.members && cluster.members.length > 1
         ? React.createElement('div', { className: 'ppage-hint', style: { marginTop: 8 } },
-          'Device cluster (' + cluster.members.length + ')',
+          'Linked signers (' + cluster.members.length + ')',
           React.createElement('div', {
             style: { marginTop: 4, fontFamily: 'Cascadia Code, Consolas, monospace', fontSize: 11 }
           }, cluster.members.map((pk) => String(pk).slice(0, 16) + '…').join(' · ')))
@@ -504,6 +505,12 @@ class ProfilePage extends React.Component {
     );
   }
 
+  renderStanding (d) {
+    if (!d || d.self || !d.pubkey) return null;
+    return React.createElement('div', { style: { marginTop: 12 } },
+      React.createElement(ContactStanding, { actor: d.pubkey }));
+  }
+
   renderMyNotes (d) {
     if (!d || !d.self) return null;
     return React.createElement('div', { className: 'ppage-panel' },
@@ -575,7 +582,8 @@ class ProfilePage extends React.Component {
           type: 'button',
           className: 'ppage-btn',
           onClick: () => this.openInChat(name)
-        }, 'Open in Chat')
+        }, 'Open in Chat'),
+        this.renderStanding(d)
       ),
       React.createElement('div', { className: 'ppage-panel' },
         React.createElement('h2', null, 'Profile'),
@@ -703,7 +711,7 @@ class ProfilePage extends React.Component {
             ? React.createElement('div', { className: 'ppage-hint', style: { marginTop: 8 } },
               'Identity cluster',
               d.linkedDevice.members && d.linkedDevice.members.length
-                ? (': ' + d.linkedDevice.members.length + ' devices')
+                ? (': ' + d.linkedDevice.members.length + ' apps')
                 : (': ' + (d.linkedDevice.label || d.linkedDevice.peerFabricId)),
               d.linkedDevice.members
                 ? React.createElement('div', { style: { marginTop: 4, fontFamily: 'Cascadia Code, Consolas, monospace', fontSize: 11 } },
@@ -743,7 +751,7 @@ class ProfilePage extends React.Component {
   }
 }
 
-ProfilePage.CSS = CSS + '\n' + (IdentityNotePanel.CSS || '');
+ProfilePage.CSS = CSS + '\n' + (IdentityNotePanel.CSS || '') + '\n' + ContactStanding.CSS;
 ProfilePage.pubkeyFromLocation = function () {
   const m = String((typeof window !== 'undefined' && window.location.pathname) || '').match(/^\/profiles\/([^/]+)/);
   return m ? decodeURIComponent(m[1]) : null;

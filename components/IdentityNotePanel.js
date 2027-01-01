@@ -4,7 +4,8 @@
  * Compact note + local-tag controls for a Discord or Fabric identity.
  * Used on Chat member hover cards, the Local tags pane, and the operator's
  * profile ("My notes"). Per-row 📌 pins a note to the subject's public
- * profile; 👥 shares it to a Federation group.
+ * profile; 👥 shares it to a Federation group, or to a person when the parent
+ * passes `sharePeople` (Contacts).
  */
 
 const React = require('react');
@@ -23,7 +24,7 @@ const CSS = `
     border-radius:6px;padding:2px 6px;font-size:12px;cursor:pointer;line-height:1.3}
   .inote .ico.on{border-color:var(--accent);color:var(--accent)}
   .inote .ico:disabled{opacity:.45;cursor:default}
-  .inote .row-share{padding:0 0 8px}
+  .inote .row-share{display:grid;gap:6px;padding:0 0 8px}
   .inote textarea,.inote input,.inote select{width:100%;background:var(--bg);border:1px solid var(--line);
     color:var(--text);border-radius:7px;padding:6px 8px;font-size:12px;box-sizing:border-box}
   .inote textarea{min-height:52px;resize:vertical}
@@ -36,6 +37,11 @@ const CSS = `
   .inote .err{font-size:11.5px;color:var(--kill)}
   .inote .hint{font-size:11px;color:var(--muted);line-height:1.4}
 `;
+
+/** Same key whether compressed (02/03…) or x-only, as note authors are stored. */
+function bareKey (key) {
+  return String(key).toLowerCase().replace(/^0[23](?=[0-9a-f]{64}$)/, '');
+}
 
 class IdentityNotePanel extends React.Component {
   constructor (props) {
@@ -119,6 +125,7 @@ class IdentityNotePanel extends React.Component {
       if (!res.ok) throw new Error(json.error || 'Could not save note');
       this.setState({ draft: '', ok: 'Note saved', busy: false });
       await this.load();
+      if (this.props.onChange) this.props.onChange();
     } catch (e) {
       this.setState({ busy: false, error: e.message || String(e) });
     }
@@ -176,7 +183,7 @@ class IdentityNotePanel extends React.Component {
   openGroupShare (note) {
     if (!note || !note.id) return;
     const shareGroups = this.shareGroups();
-    if (shareGroups.length === 1) {
+    if (shareGroups.length === 1 && !this.sharePeople().length) {
       this.setState({
         shareNoteId: note.id,
         shareScope: 'group',
@@ -188,6 +195,7 @@ class IdentityNotePanel extends React.Component {
     this.setState({
       shareNoteId: note.id,
       shareScope: 'group',
+      shareGroupId: '',
       shareOpen: this.state.shareOpen && this.state.shareNoteId === note.id
         ? false
         : true,
@@ -211,8 +219,14 @@ class IdentityNotePanel extends React.Component {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not share note');
-      this.setState({ ok: 'Note shared', busy: false, shareOpen: false });
+      const sent = !(json.data && json.data.published === false);
       await this.load();
+      this.setState({
+        ok: sent ? 'Note shared' : null,
+        error: sent ? null : 'Not sent: this node is not connected. Share it again once it is.',
+        busy: false,
+        shareOpen: false
+      });
     } catch (e) {
       this.setState({ busy: false, error: e.message || String(e) });
     }
@@ -223,22 +237,44 @@ class IdentityNotePanel extends React.Component {
     return this.state.fedGroups || [];
   }
 
+  sharePeople () {
+    return this.props.sharePeople || [];
+  }
+
+  /** @param {string} value `group:<id>`, `peer:<pubkey>`, or empty */
+  chooseTarget (value) {
+    const peer = value.indexOf('peer:') === 0;
+    this.setState({
+      shareScope: peer ? 'peer' : 'group',
+      shareGroupId: peer ? '' : value.replace(/^group:/, ''),
+      sharePeer: peer ? value.slice(5) : ''
+    });
+  }
+
   canPin (note) {
     if (!note || note.inbound === true) return false;
     const me = this.props.identityPubkey;
-    if (me && note.author && note.author !== 'local' && note.author !== me) return false;
+    if (me && note.author && note.author !== 'local' && bareKey(note.author) !== bareKey(me)) return false;
     return true;
   }
 
   renderNoteRow (n) {
     const pinned = n.profilePinned === true;
-    const sharing = this.state.shareOpen && this.state.shareNoteId === n.id &&
-      this.state.shareScope === 'group';
+    const sharing = this.state.shareOpen && this.state.shareNoteId === n.id;
     const shareGroups = this.shareGroups();
+    const people = this.sharePeople();
+    const target = this.state.shareScope === 'peer'
+      ? (this.state.sharePeer ? 'peer:' + this.state.sharePeer : '')
+      : (this.state.shareGroupId ? 'group:' + this.state.shareGroupId : '');
+    const groupOptions = shareGroups.map((g) =>
+      React.createElement('option', { key: g.id, value: 'group:' + g.id }, g.name));
     return React.createElement(React.Fragment, { key: n.id },
       React.createElement('div', { className: 'row' },
         React.createElement('div', { className: 'txt' },
           n.body,
+          n.inbound && this.props.nameFor
+            ? React.createElement('span', { className: 'hint' }, ' · from ' + this.props.nameFor(n.author))
+            : null,
           n.visibility && n.visibility !== 'private'
             ? React.createElement('span', { className: 'hint' }, ' · ' + n.visibility)
             : null,
@@ -262,8 +298,11 @@ class IdentityNotePanel extends React.Component {
           React.createElement('button', {
             type: 'button',
             className: 'ico' + (sharing ? ' on' : ''),
-            title: 'Share this note to a Federation group',
-            disabled: this.state.busy || !this.canPin(n),
+            title: this.props.offlineMode === true
+              ? 'Offline Mode is on'
+              : (people.length ? 'Share this note with a group or a person' : 'Share this note to a Federation group'),
+            'aria-label': 'Share note',
+            disabled: this.state.busy || !this.canPin(n) || this.props.offlineMode === true,
             onClick: (e) => {
               e.stopPropagation();
               this.openGroupShare(n);
@@ -273,22 +312,31 @@ class IdentityNotePanel extends React.Component {
       ),
       sharing
         ? React.createElement('div', { className: 'row-share' },
-          shareGroups.length
+          shareGroups.length || people.length
             ? React.createElement(React.Fragment, null,
               React.createElement('select', {
-                value: this.state.shareGroupId,
-                onChange: (e) => this.setState({ shareGroupId: e.target.value }),
+                value: target,
+                'aria-label': 'Share with',
+                onChange: (e) => this.chooseTarget(e.target.value),
                 onClick: (e) => e.stopPropagation()
               },
-              React.createElement('option', { value: '' }, 'Choose a group…'),
-              shareGroups.map((g) => React.createElement('option', { key: g.id, value: g.id }, g.name))),
+              React.createElement('option', { value: '' }, people.length ? 'Choose a group or person…' : 'Choose a group…'),
+              people.length && shareGroups.length
+                ? React.createElement('optgroup', { label: 'Groups' }, groupOptions)
+                : groupOptions,
+              people.length
+                ? React.createElement('optgroup', { label: 'People' }, people.map((p) =>
+                  React.createElement('option', { key: p.pubkey, value: 'peer:' + p.pubkey }, p.name)))
+                : null),
+              React.createElement('div', { className: 'hint' },
+                'Signed as you, not encrypted: nodes that relay it can read it.'),
               React.createElement('div', { className: 'actions' },
                 React.createElement('button', {
                   type: 'button',
                   className: 'btn',
-                  disabled: this.state.busy || !this.state.shareGroupId,
+                  disabled: this.state.busy || !target,
                   onClick: (e) => { e.stopPropagation(); this.share(); }
-                }, 'Share to group')
+                }, this.state.shareScope === 'peer' ? 'Share with person' : 'Share to group')
               )
             )
             : React.createElement('div', { className: 'hint' },

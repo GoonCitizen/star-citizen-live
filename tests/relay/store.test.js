@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { Store, collectionPath } = require('../../types/Store');
+const { Store, collectionPath, collectionPartPath } = require('../../types/Store');
 
 describe('GoonCitizen Store ↔ Fabric Store', () => {
   it('memory mode has no fabric instance and still supports sync put/get', () => {
@@ -87,5 +87,100 @@ describe('GoonCitizen Store ↔ Fabric Store', () => {
     assert.equal(reopened.get('groups', 'g1').name, 'Wing');
     await reopened.stop();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('Store write cost', () => {
+  async function withStore (fn) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sc-store-w-'));
+    const registerDir = path.join(dir, 'register');
+    const store = new Store({ path: registerDir });
+    await store.start();
+    try {
+      await fn(store, registerDir);
+    } finally {
+      await store.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  async function reopened (registerDir, fn) {
+    const store = new Store({ path: registerDir });
+    await store.start();
+    try { await fn(store); } finally { await store.stop(); }
+  }
+
+  it('coalesces a burst of puts and keeps the last value', async () => {
+    await withStore(async (store, registerDir) => {
+      let writes = 0;
+      const write = store._writeCollection.bind(store);
+      store._writeCollection = (name) => { writes += 1; return write(name); };
+      for (let i = 0; i < 200; i++) store.put('chatmessages', 'm' + i, { id: 'm' + i, body: 'x' });
+      store.put('chatmessages', 'm0', { id: 'm0', body: 'last' });
+      await store.stop();
+      assert.ok(writes <= 3, 'writes: ' + writes);
+      await reopened(registerDir, async (again) => {
+        assert.equal(again.count('chatmessages'), 200);
+        assert.equal(again.get('chatmessages', 'm0').body, 'last');
+      });
+    });
+  });
+
+  it('keeps no past values in the core Store', async () => {
+    await withStore(async (store) => {
+      const size = () => JSON.stringify(store.fabric._state || {}).length;
+      const before = size();
+      for (let i = 0; i < 20; i++) {
+        store.put('chatmessages', 'm' + i, { id: 'm' + i, body: 'x'.repeat(2000) });
+        await store.flush();
+      }
+      assert.ok(size() - before < 2000, 'grew ' + (size() - before));
+    });
+  });
+
+  it('persists a collection over the 2 MiB value cap, and drops parts when it shrinks', async () => {
+    await withStore(async (store, registerDir) => {
+      const body = 'x'.repeat(1000);
+      for (let i = 0; i < 5000; i++) store.put('chatmessages', 'm' + i, { id: 'm' + i, body });
+      await store.stop();
+      await reopened(registerDir, async (again) => {
+        assert.equal(again.count('chatmessages'), 5000);
+        for (let i = 10; i < 5000; i++) again.del('chatmessages', 'm' + i);
+      });
+      await reopened(registerDir, async (again) => {
+        assert.equal(again.count('chatmessages'), 10);
+        assert.equal(await again._readRecords(collectionPartPath('chatmessages', 0)), null);
+      });
+    });
+  });
+
+  it('loads every collection the services write', async () => {
+    const names = ['intel', 'delegations', 'delegationshares', 'delegationmailbox', 'groupmemberships'];
+    await withStore(async (store, registerDir) => {
+      for (const name of names) store.put(name, 'a', { id: 'a' });
+      await store.stop();
+      await reopened(registerDir, async (again) => {
+        for (const name of names) assert.ok(again.get(name, 'a'), name);
+      });
+    });
+  });
+});
+
+describe('ChatManager channel index', () => {
+  it('follows new, edited and removed messages', () => {
+    const ChatManager = require('../../services/ChatManager');
+    const store = new Store({ path: null });
+    const chat = new ChatManager({ store });
+    const put = (id, channel, ts, body = id) => store.put('chatmessages', id, { id, channel, ts, body });
+    put('b', 'global', '2026-01-02');
+    put('a', 'global', '2026-01-01');
+    put('c', 'discord:1', '2026-01-03');
+    assert.deepEqual(chat.list('global').map((m) => m.id), ['a', 'b']);
+    assert.deepEqual(chat.list('global', { since: '2026-01-01' }).map((m) => m.id), ['b']);
+    assert.equal(chat._byChannel(), chat._byChannel(), 'kept while nothing changes');
+    put('a', 'global', '2026-01-01', 'edited');
+    assert.equal(chat.list('global')[0].body, 'edited');
+    store.del('chatmessages', 'b');
+    assert.deepEqual(chat.list('global').map((m) => m.id), ['a']);
   });
 });

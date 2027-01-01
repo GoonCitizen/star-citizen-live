@@ -37,7 +37,11 @@ const NOTIFICATION_KINDS = new Set([
   'WalletEscrow',
   'WalletPayout',
   'WalletWithdrawal',
-  'NoteShare'
+  'NoteShare',
+  'IntelShare',
+  'CalendarEvent',
+  'EventReminder',
+  'DelegationRequest'
 ]);
 
 /** Actions from MissionManager / GroupManager audit that become inbox rows. */
@@ -465,6 +469,30 @@ function entryFromWalletEvent (opts = {}) {
 }
 
 /**
+ * A linked signer asks the player to sign (`GoonDelegation` `request`).
+ * The row carries the request hash; Sign and Decline answer it.
+ * @param {{ hash: string, notification: object }} ev
+ * @returns {object|null}
+ */
+function entryFromDelegationRequest (ev = {}) {
+  const n = ev.notification || {};
+  const hash = String(ev.hash || n.request || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(hash)) return null;
+  const from = n.from || {};
+  return normalizeEntry({
+    id: 'delegation:' + hash,
+    kind: 'DelegationRequest',
+    status: 'pending',
+    actionable: true,
+    title: n.title || 'Signing request',
+    body: n.summary || null,
+    source: from.pubkey || null,
+    handle: from.label || null,
+    refs: { request: hash, scope: n.scope || null, expiresAt: n.expiresAt || null }
+  });
+}
+
+/**
  * Local tag create / member add / remove / delete.
  * @param {object} group
  * @param {string} action `create` | `add` | `remove` | `delete` | `rename`
@@ -541,6 +569,40 @@ function entryFromIdentityNote (note, action, actor) {
       groupId: note.shareGroupId || null
     },
     dedupeKey: `${kind}:${note.id}:${action}:${note.revision || 1}:${note.updatedAt || ''}`
+  });
+}
+
+/**
+ * Inbox row for an intel record shared out or received from a group.
+ * @param {object} rec IntelRecord
+ * @param {string} action `share` (sent) or `inbound` (received)
+ * @param {string} [actor]
+ * @returns {object|null}
+ */
+function entryFromIntel (rec, action, actor) {
+  if (!rec || !rec.id) return null;
+  const inbound = action === 'inbound';
+  const kindLabel = rec.kind === 'report' ? 'Contact report'
+    : (rec.kind === 'bookmark' ? 'Bookmark' : 'Intel note');
+  const where = rec.location && rec.location.name ? ` @ ${rec.location.name}` : '';
+  const threat = rec.kind === 'report' && rec.threat && rec.threat !== 'none'
+    ? ` [${String(rec.threat).toUpperCase()}]`
+    : '';
+  return normalizeEntry({
+    kind: inbound ? 'IntelShare' : 'IntelShared',
+    status: 'info',
+    actionable: false,
+    title: `${inbound ? kindLabel : 'Shared ' + kindLabel.toLowerCase()}${threat}: ${rec.title || ''}${where}`.slice(0, 200),
+    body: rec.body || '',
+    source: actor || rec.author || null,
+    handle: rec.authorHandle || null,
+    refs: {
+      intelId: rec.id,
+      kind: rec.kind,
+      location: rec.location ? rec.location.slug : null,
+      groupId: rec.shareGroupId || null
+    },
+    dedupeKey: `Intel:${rec.id}:${action}:${rec.revision || 1}`
   });
 }
 
@@ -681,6 +743,7 @@ function pendingCount (store) {
 }
 
 module.exports = {
+  entryFromIntel,
   INBOX_TYPE,
   NOTIFICATION_KINDS,
   MISSION_AUDIT_ACTIONS,
@@ -689,6 +752,7 @@ module.exports = {
   normalizeEntry,
   append,
   patch,
+  entryFromDelegationRequest,
   list,
   backfillFromLegacy,
   pendingCount,

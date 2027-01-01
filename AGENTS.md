@@ -7,11 +7,10 @@
 >
 > **Last reviewed against source:** branch `feature/rsi` · 2026-08-20
 > (LiveRelay + Fabric Peer uplink is what runs — not the retired `app/` skeleton.
-> D-020 Fabric Message `parent` hash chain; D-019 GroupOffer opaque `fabric:<hex>`
+> D-022 delegation / linked signers (supersedes D-013); D-021 Passport v2 sign-in (supersedes D-011); D-020 Fabric Message `parent` hash chain; D-019 GroupOffer opaque `fabric:<frame>`
 > shares + group Statechain journal; D-018 Chain of Blocks / consensus modes;
 > D-017 opt-in log share / Peers UI; D-016 contract-namespace sidechains /
-> Hub ADR-001; D-015 sidechain/Beacon seal; D-014 cumulative history; D-013
-> device-link; D-012 application namespaces; D-011 site login; D-010 Fabric P2P;
+> Hub ADR-001; D-015 sidechain/Beacon seal; D-014 cumulative history; D-012 application namespaces; D-010 Fabric P2P;
 > D-009 Fabric conventions + Network.)
 > If you change architecture, commands, or state, update **this file** and the
 > reality it describes — not a copy.
@@ -52,7 +51,7 @@
   `npm run playnet:deploy-gooncitizen -- --production --accept`
   publishes the GoonCitizen application contract to both peers and Accepts it on Hub.
   Local registry cutover: `npm run playnet:deploy-gooncitizen -- --local-registry --accept`.
-- **Public relays:** operators of `relay.goon.vc` (nvm 24.15 + pm2, Caddy or
+- **Public relays:** operators of `relay.goon.vc` (nvm 26.15.1 + pm2, Caddy or
   Nginx → loopback HTTP, Peer on the dedicated NIC) read **`docs/PRODUCTION.md`**.
 
 ---
@@ -110,13 +109,14 @@ live tail). New work must protect these.
   the local relay; D-009 brings **Fabric conventions + Network integration** back
   in: `types/` for code, `stores/gooncitizen/` for data (like Hub `stores/hub`),
   peer management, and Schnorr-signed Fabric Peer uplink to network hubs
-  (hub.fabric.pub:7777, relay.goon.vc:7777) over the Fabric Protocol (D-010).
+  (hub.fabric.pub:7777, hub.goon.vc:7777, relay.goon.vc:7777) over the Fabric
+  Protocol (D-010).
 
 ---
 
 ## 3. Build / run / test commands
 
-Requires **Node.js 24.15.0** (see `.nvmrc` / `package.json` `engines`). Desktop /
+Requires **Node.js 26.15.1** (see `.nvmrc` / `package.json` `engines`). Desktop /
 Fabric mesh paths need **`npm i`** (pins `@fabric/core`, `@fabric/http`,
 `@fabric/hub` from Git). **`.npmrc` sets `allow-git=all`** — npm 12+
 `allow-git=root` still fails during nested git-dep preparation of commit SHAs.
@@ -126,6 +126,7 @@ checkouts (`.core-*`). `npm test` / `test:ui` / `test:unit` / `test:relay` run
 
 ```bash
 npm i                     # Fabric git deps + Electron (dev); needs allow-git=all
+npm run setup             # node operator setup (same as the first-launch walkthrough; --help)
 npm start                 # LiveRelay → http://localhost:3041/  (dashboard home)
 npm run desktop           # Electron shell (Fabric-style; alias: start:desktop)
 npm run android:sync         # build dashboard, stage local Node tree, cap sync (see ANDROID.md)
@@ -139,15 +140,222 @@ npm run test:ui           # dashboard component trees (no browser)
 npm run test:browser      # rebuild SPA + Fabric HTTP Sandbox click suite (Chromium)
 npm run link:fabric       # repair empty npm 12 `@fabric/{core,http,hub}` dirs (or FABRIC_CORE / FABRIC_HTTP / FABRIC_HUB)
 npm run replay /path/to/Game.log
+npm run goonstrings                 # GoonStrings status per channel (install / uninstall / build --out)
 npm run discord:events -- fetch   # pull Guild Scheduled Events → discordcatalog (needs bot token)
 npm run discord:events -- graphic --fetch --png --assets  # G00N week infographic (SVG/HTML/PNG)
 npm run discord:roles-guide       # G00N Discord roles HTML guide (+ probe JSON)
 npm run probes:publish            # copy reports/probes/*.json → $SC_AGENT_STATIC_ROOT/probes/
 npm run build:desktop     # installers for the current OS
 npm run build:installers  # Windows x64 + Debian x64 + macOS
+npm run build:installers:packed  # same, on npm-pack copies of ../fabric-clean, ../fabric-http, ../hub.fabric.pub
 npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalog
+npm run publisher:relay -- start|publish|status|stop|reset --dir <dir> …  # isolated publisher relay
+npm run deploy:local -- start --network regtest --no-apk  # relay-goon-vc + builds onto a local Hub network
 ```
 
+- `npm run build:installers:packed` — `scripts/build-installers-packed.sh`. Swaps
+  `node_modules/@fabric/{core,http,hub}` for `npm pack` file lists of
+  `FABRIC_CORE` / `FABRIC_HTTP` / `FABRIC_HUB` (default the sibling checkouts),
+  builds (`-- <npm script>`, default `build:installers`), then restores the
+  installed copies. A linked Hub would otherwise pack its binaries and its own
+  `node_modules`. Builds without `FABRIC_MNEMONIC` / `FABRIC_XPRV` / `FABRIC_SEED`.
+- `npm run publisher:relay` — `scripts/publisher-relay.js` +
+  `functions/publisherRelay.js`. A LiveRelay that publishes this tree's builds
+  (pinned) into its own Files catalog for a set of Hubs to list through Fabric
+  inventory: a local network's relay.goon.vc (`start --fresh` empties the
+  catalog first). It
+  never loads `.env`, `settings/local.js`, or `~/.fabric`: own key
+  (`<dir>/key.json`, 0600, kept by `reset` unless `--keys`), `HOME` in `<dir>`,
+  no `FABRIC_*` / `SC_*` / `DISCORD_*` / `GOON_*` env, Discord and Bitcoin off,
+  no Game.log, loopback HTTP + Fabric, only the `--peer`s. Runs on
+  `--fabric-core` / `--fabric-http` (else `FABRIC_CORE` / `FABRIC_HTTP`, else
+  siblings) through a resolver hook. `--json` prints one JSON result on stdout.
+  Documents over core `MAX_DOCUMENT_BLOBS` get no blob pack (listed, not
+  fetchable); the debug APK is, so local networks publish with `--no-apk`.
+- `npm run deploy:local` — `scripts/deploy-local.js`. GoonCitizen's part of a
+  local Fabric network that the Hub's own deploy (`hub.fabric.pub`
+  `npm run deploy -- --network <n> --local start`) brought up. It reads that
+  `FabricLocalNetworkProfile` (`--profile`, else
+  `<hub>/stores/local-network/<network>/network-profile.json`, `<hub>` =
+  `--hub`, `FABRIC_HUB`, or `../hub.fabric.pub`). Then it runs `relay-goon-vc`
+  in `stores/local-network/<network>/relay-goon-vc/`, peered with the
+  profile's Hubs (`signer: true`) on the ports one past its instances. It
+  publishes the builds (`npm run build:installers:packed` first) and checks
+  that every Hub lists them (`RefreshDocumentMarket` / `ListDocumentOffers`).
+  `status` / `stop` / `reset [--keys]` manage the relay.
+
+- `npm run goonstrings` — `scripts/goonstrings.js`. **GoonStrings**, a
+  readability pack for the game's `global.ini` (same idea as MrKraken's
+  StarStrings, none of its strings — StarStrings has no license). Labels are
+  computed from the player's own `global.ini` and `Game2.dcb`, unpacked read-only from
+  `Data.p4k` (`functions/p4k.js`: ZIP64, zstd, CRC-32C), so the pack always matches the
+  installed build (`functions/goonStrings.js`): components `Mil/1/D Tundra`
+  (class/size/grade from the item description), missiles `[EM2] …` (tracking
+  signal and size), `Raw X` → `X (Raw)`, `Heph (Raw)`, `[!]` illegal substances,
+  ore signatures and the mining journal by rarity (`functions/miningStrings.js`).
+  Contracts come from the DataCore database (`functions/dataCore.js` reads it,
+  `functions/missionFacts.js` / `missionShips.js` pull out the facts,
+  `functions/missionLabels.js` words them): titles get `[100 Rep] [BP]`,
+  descriptions reputation per organization, cooldown, ships to expect, scenario
+  points, and blueprints. Contracts the game marks not for release are used only
+  when a text has no others. The build runs on a worker thread
+  (`functions/goonStringsBuild.js`); when the database cannot be read, items are
+  still labelled and `contractsError` says why. Bump `RULES_VERSION` when the
+  output changes. `functions/goonStringsInstall.js`
+  finds channel folders (installs + the tailed Game.log's folder), reports
+  `not-installed` / `foreign` / `current` / `outdated` (game patch or rules bump:
+  marker key `GoonStrings_Build=r<rules> src=<crc>:<size> data=<crc>:<size>` vs the p4k entries) /
+  `modified` / `needs-config` (user.cfg lacks `g_language = english`), and
+  installs/updates/uninstalls. It writes only
+  `<channel>/data/Localization/english/global.ini` and the `g_language` line of
+  `<channel>/user.cfg`; what it replaced is backed up under
+  `stores/gooncitizen/goonstrings/` and restored on uninstall. Routes:
+  `GET …/strings`, `POST …/strings/install|uninstall { dir | channel }`
+  (desktop only; 400 on `SC_MODE=server` / Android). Settings → Game & overlay
+  → GoonStrings; LiveRelay logs a warning at start when an install is outdated.
+  Subcommands: `status` (default), `install` (alias `update`), `uninstall`,
+  `build --out <file>`; flags `--channel`, `--dir`, `--source <base.ini>`,
+  `--no-configure`, `--rules`, `--json`.
+- **Node operator setup (proposed D-024):** first launch, after the identity
+  exists, `components/NodeSetup.js` walks the player through configuring the
+  node: Welcome → System → Node (preset: player / org / relay / private) →
+  Game → Network → Sharing → Integrations → Review. It inherits Hub's
+  first-time setup (which Sensemaker also inherits): the
+  `GET /services/setup/checks` route and `{ id, label, required, ok, detail }`
+  rows, Hub's own Fabric-environment and Tor checks loaded from the installed
+  `@fabric/hub` (`functions/hubSetup.js`), and apply-once semantics (409 unless
+  `force`). Answers are settings (`functions/nodeSetup.js`, canonicalized by
+  `settingsStore.putSetting`); the marker is Store setting `nodeSetup`. Apply
+  goes live through `LiveRelay#_applySettingLive` (shared with
+  `PUT /settings/:name`). The Discord token goes to `discord.secrets.json`;
+  telemetry consent stays in its own walkthrough. `npm run setup`
+  (`scripts/setup.js`) asks the same questions in a terminal, through the
+  running app when there is one, else straight into the Store; `--yes`,
+  `--json`, `--dry-run`, `--force`, `--check`, `--desktop`. Settings → General
+  → Run setup again. Local nodes only. See `docs/NODE-SETUP.md`.
+- **Intel (location bookmarks, contact reports, intel notes):** no tab of its
+  own; the **Map** tab's Intel view (`#map?view=intel&id=`, old `#intel` links
+  still open it) manages everything, and current threats are listed beside the
+  map and ringed on it. `components/Intel.js` with a `scope` is the short list
+  on location pages, contacts with a known Star Citizen handle, and group pages
+  (where adding one also shares it with that group). Register Store collection
+  `intel` (`functions/intel.js`). `bookmark` = a catalog place (`locationCatalog`)
+  and/or coordinates pasted from the game's `/showlocation`
+  (`Coordinates: x:… y:… z:…`; an optional `Zone:` names the parent place),
+  with category and tags; Copy writes the same format back. `report` = a
+  contact report (who: `@Handle` / `[ORGSID]` subjects, ships, count, threat
+  `none…critical`, seen at); it stays on the **threat board** for 2 h unless
+  `ttlMinutes` / `expiresAt` says otherwise, then drops off (pinned reports
+  are kept; `pruneExpired` drops others a week past expiry). `note` = free
+  intel on a place, handle, org, or ship. Records are private to this node
+  until the author shares one with a Federation group: `IntelShare` on that
+  Group's contract (`GroupShare` kind, not frozen into genesis
+  `messageTypes`, like `NoteShare`). Members ingest it only from the signer
+  who authored it and only while they are in the group tree; the higher
+  revision wins, an edit of a shared record re-publishes, and deleting it
+  publishes a `retracted` share. Received records can be pinned, archived,
+  or removed locally (pin / archive never bump the revision), not edited.
+  Location pages show the place's bookmarks, current reports, notes, and top
+  threat (`GET …/locations/:slug` `intel`); app search indexes intel
+  (`#map?view=intel&id=`); received shares land in Notifications (`IntelShare`).
+  Export / Import move an `IntelBundle` (imports become fresh private
+  records of the importer). Hosted / shared-LAN viewers see only their own
+  records and those shared with their groups. Routes:
+  `GET|POST …/intel`, `GET …/intel/board|meta|export`,
+  `POST …/intel/coordinates|import`, `GET|PUT|PATCH|DELETE …/intel/:id`,
+  `POST …/intel/:id/share`, `GET …/intel/:id/nearby`.
+- **Network and live feed:** neither has a menu item. The feed is the Home view `feed`
+  (`Dashboard#renderLiveFeed`; it also sits under the cockpit notice when the game is
+  not sending). Settings → Network holds Connection, Peers (`components/Peers.js`), and
+  Messages (Advanced). `resolveHash` still returns `network` for `#network/peers` and
+  the like: it opens Settings over the current page and is never `state.tab`. On
+  Android, ⚙ → **Network and peers** opens it. Offline Mode keeps the feed, local only.
+- **Knowledge base** (`data/knowledge/*.json`, `functions/knowledge.js`,
+  `components/Knowledge.js`): one self-describing file per reference collection, with its
+  stats, units, table columns, and records. The API (`GET …/knowledge`,
+  `/knowledge/:collection`, `/knowledge/:collection/:slug`), the main search, and the page
+  read whatever is there. To add one (mining tools, say): write its file in
+  `scripts/refresh-knowledge.js` and add its key to `KNOWLEDGE_TABS` in `Dashboard.js`.
+  Refresh after a game patch: `npm run refresh:knowledge && npm run refresh:ships`. The
+  page must keep crediting and linking the Star Citizen Wiki API; no artwork or lore text.
+- **Wallet has no menu item.** `#wallet` is the personal wallet only, opened from the
+  balance in the identity flyout (`Dashboard#renderWalletBalance`; helpers in
+  `functions/personalWallet.js`, asked for when the flyout opens, at most every 30
+  seconds). Every group's vault is Groups → **Treasuries** (`components/Treasuries.js`,
+  `#treasuries`); every escrow is Missions → **Escrows** (`#missions?view=escrows`).
+- **Fleets:** a view of the **Groups** page (switch at its top; `components/Fleet.js`,
+  `#fleet?id=`, old `#fleets?id=`), not a menu item. Dashboard keeps `fleet` as its own
+  tab key, so links, search hits, and the Home card open it directly. Offline Mode hides
+  Groups; there Fleets takes its place in the menu, because fleets are local play.
+- **Calendar (events, answers, reminders):** dashboard **Calendar** tab
+  (`components/Calendar.js`, `#calendar?id=&on=`). `services/CalendarManager.js`
+  over register collections `calendarevents` / `calendarresponses`
+  (`functions/calendarEvents.js`; dates and repeats in `calendarTime.js`, which
+  keeps wall-clock time in the event's zone). An event is personal (never sent)
+  or belongs to one Federation group; the group cannot change later. Answers are
+  per person and occurrence; a full role puts the rest on standby in the order
+  they took it, worked out the same way on every node. `GroupShare` kinds
+  `CalendarEventShare`, `CalendarResponseShare`, `CalendarSyncRequest`: a share
+  counts only when its signer is the author / responder **and** a member of the
+  group whose contract carried it; the higher revision wins. Nothing is queued:
+  on connect a node re-sends its own current records and asks its groups for
+  theirs, so catching up needs the author (or responder) online at the same
+  time. Reminders (`EventReminder` inbox rows, desktop toast) come 15 minutes
+  before and at the start, for personal events and those answered *going*; the
+  app must be running. Discord scheduled events are read every 30 minutes while
+  the bot is ready, shown read-only, never written.
+  Routes: `GET|POST …/calendar`, `GET|PUT|DELETE …/calendar/:id`,
+  `POST …/calendar/:id/response`.
+- **Contacts (people, standings):** dashboard **Contacts** tab
+  (`components/Contacts.js`, `#contacts?id=`). `functions/contacts.js` derives
+  one row per person on every read from the viewer's Federation groups, known
+  Fabric identities (peer list, presence, profiles, aliases), and people added
+  by hand; linked signers and linked Discord users are one row
+  (`LiveRelay#_personKeys`). Only the operator's decision is stored (register
+  collection `contacts`: standing, name, added), one record per owner.
+  **Standing** is EVE-style, −10…+10 with one decimal
+  (`functions/contactStanding.js`; excellent / good / neutral / bad /
+  terrible); `null` is "not set", which is not neutral. Standings are private:
+  never published, never in `DeviceDataShare`. `components/ContactStanding.js`
+  also sits on profiles and Chat hover cards. The desktop overlay map uses the
+  operator's standing before any score on a peer's own presence (bad → wary,
+  terrible → hostile). Notes are the identity notes below, shared from Contacts
+  to a group or a person; a share is attributed to its signer, and only a
+  note's author may revise it. Not the same as an Intel "contact report".
+  Routes: `GET|POST …/contacts`, `GET|PUT|DELETE …/contacts/:id`.
+- **Pop-out cards:** each cockpit card and the contact card open in a window of
+  their own (`#card?name=ship`, `#card?name=contact&id=…`; names in
+  `functions/popOutCards.js`, page `components/PopOutCard.js`). On desktop
+  `services/PopOutCards.js` runs frameless windows dragged by their bar;
+  **Pin** keeps one on top, holds it in place, and reopens it at the next start.
+  Places are the register record `settings/popOutCards`, deliberately outside
+  the settings allowlist (it names contacts). A display that is unplugged gets
+  its cards back when it returns. Card windows use `preload-card.js` (pin and
+  close only), never `preload.js`. A browser gets a plain popup, without Pin.
+- **Game telemetry (SC Alpha 5.0+, proposed D-023):** `services/TelemetryManager.js`
+  reads the game client's local gRPC service `sc.game.telemetry.v1`
+  (`127.0.0.1:2942`, `authorization: Bearer <passphrase>`) through Node `http2`
+  plus `functions/scTelemetry{Schema,Proto,Client,Config}.js` (no new deps).
+  Opt-in walkthrough in Settings → Game & overlay → **Game telemetry**
+  (`components/TelemetrySetup.js`; a one-time `TelemetryPrompt` on the
+  dashboard): agree to the disclosure → turn on Game Telemetry in Options ›
+  Comms, FOIP, VR & Head Tracking → paste the passphrase (or use a channel's
+  `user.cfg` line, read-only) → load in. Store setting `telemetry` (not
+  settable via `PUT /settings`); passphrase in `telemetry.secrets.json` (0600).
+  Live summary + derived events (`source: 'telemetry'`) + optional
+  journal `telemetry/journal-*.jsonl` (kept forever; only "Stop and delete" removes it).
+  What peers share is kept forever in `telemetry-shared/` (`services/SharedTelemetry.js`). Derived events join the general event
+  store (`state.telemetry`) and, when the player shares logs (`shareLogsGlobal`
+  or per-peer `shareLogs`), the `SCEventBatch` uplink as the `telemetry`
+  collection; peers ingest them under the field whitelist in
+  `functions/telemetryShare.js` (D-023 amended; departs from SDK licence §5).
+  The live summary, passphrase, and journal files stay local; not sent to
+  Discord / `GameStateSnapshot` / group shares / linked signers, not folded
+  into Game.log history; never calls `TriggerGameAction` (licence §4). Routes
+  `GET|POST|DELETE /services/star-citizen/telemetry[/live|journal|shared|consent|dismiss|stop|passphrase|settings|reconnect]`
+  (desktop only). Home shows the live summary (`components/Cockpit.js`,
+  `functions/cockpitView.js`): display only, never shared. Schema tables adapt CIG's `.proto` under the Star Citizen
+  Developer Terms (`docs/licenses/`), not MIT. See `docs/STAR-CITIZEN-TELEMETRY.md`.
 - `npm run discord:events` — `scripts/discord-events.js` + `functions/discordScheduledEvents.js`.
   Uses `DISCORD_BOT_TOKEN` or Electron `stores/gooncitizen/discord.secrets.json`
   (auto-detects `~/Library/Application Support/@rsi/star-citizen/…`). Persists
@@ -188,7 +396,12 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
 - Store root: **`stores/gooncitizen/`** — same shape as Hub `stores/hub`. Missions,
   groups, and operator settings live in the **`register/` Fabric Store** (LevelDB).
   GoonCitizen `types/Store.js` **composes** `@fabric/core` Store and persists
-  collections at `/collections/<name>` (`store.fabric`). Cumulative gameplay
+  collections at `/collections/<name>` (`store.fabric`). A put is written with
+  others made close together (`flush()` / `stop()` write now), straight to Level:
+  core `Store.set` keeps every past value in memory. Over 1.5 MiB a collection
+  adds `/collectionparts/<name>/<n>`. **A new collection must be listed in
+  `COLLECTIONS`**, or it is empty after a restart. Display-only dashboard polls
+  use `functions/visibleInterval.js`. Cumulative gameplay
   history is **`history.json`** + **`log-cursors.json`** beside
   it (D-014). Type code: `types/Store.js`, `functions/cumulativeHistory.js`,
   `functions/logCorpus.js` (discover all own logs; `GET …/corpus`). Auto-detect
@@ -200,8 +413,11 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   and CrimeStat. Analyze builds a Fabric Merkle **Activity Tree**
   (`GET …/activity-tree`) and can publish `GroupActivityTree` into a Group
   Contract Statechain (`POST …/activity-tree/publish`).
-- Dashboard home lists features along the top: Live (Feed), Missions,
-  Wallet, Files (advanced / opt-in), Library, Chat, Groups, Peers. **Feed** is a chat-style stream
+- **Home fits the window** (`body.home-fill`): the cockpit fills `.home-stage`;
+  activity views and the feature list open over it as `.home-sheet`, filters as
+  `.home-popover`. Add Home features as a view or control there, never as another
+  stacked panel; `tests/browser/home-cockpit.test.js` fails on a page scrollbar.
+- Dashboard home lists features along the top. **Feed** is a chat-style stream
   (`GET …/monitor` → `feed` / `GET …/feed`) merging parsed Game.log events,
   peer `SCEventBatch` collections, global/group/Discord chat, mission broadcasts,
   identity notes, local-tag membership, and other register inbox events
@@ -237,12 +453,12 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   (Identity; Store keys `nickname` + `profile` `{ bio, scHandle }`) — nickname
   is `P2P_PEER_ALIAS`, richer fields publish as GoonCitizen `PeerProfile`;
   Peers → **Inspect** shows `GET /peers/:id` (alias/profile/pubkey). On Android
-  the identity chip and header ⚙ open **Keys / Devices / Security / Privacy** pages
+  the identity chip and header ⚙ open **Keys / Linked signers / Security / Privacy** pages
   (`components/Account.js`) instead of the Identity and Settings overlay modals.
-  Hub Bitcoin (Wallet tab / associated funds) is desktop-only. **Profiles** (`GET …/profiles/:id`) accept a
+  Hub Bitcoin (personal wallet / associated funds) is desktop-only. **Profiles** (`GET …/profiles/:id`) accept a
   Fabric pubkey, `discord:<snowflake>`, or future `platform:id`
   (`functions/identityActor.js`); linked Discord ↔ Fabric identities and
-  IdentityCluster devices roll up on one actor page. **When you fly** is on the
+  linked signers (mutual `identity` grants) roll up on one actor page. **When you fly** is on the
   operator’s own profile (identity chip → **My profile**): the local weekday×hour
   heatmap plus a **Publish when I fly** checkbox (`sharePlaytimes`, default off).
   Publishing gossips a compact grid (`profile.playtimes`) on Federation
@@ -281,8 +497,7 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   **Data** (journal payload) and **Fabric** (opens `/collections/fabric-message/:hash`
   when `fabricMessage.hash` is present). Journal `fabricMessage.hex` is a
   bit-identical AMP frame; collect / restore / replay those frames as a
-  `FabricMessageCollection` (`functions/fabricMessageCollection.js`, core
-  helper). Durable outbound AMP frames set header `parent` to the previous
+  `FabricMessageCollection` (`Block.messages` in `@fabric/core`). Durable outbound AMP frames set header `parent` to the previous
   `Message.id` (D-020); ping/session/peering stay genesis zeros. Collection
   records expose `id` / `parent`; `merkleRoot` is a Bitcoin-style Tree over
   sorted frame ids. `GET …/fabric/messages?format=collection` exports the local peer
@@ -295,8 +510,11 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   `NoteUpdate` (not frozen into genesis `messageTypes`). **Share** copies an opaque
   `fabric:` `GroupShare`/`GroupOffer` Message (D-019) for **public** groups
   (recipients Import…; a pending row lands in **Notifications** to Apply / Join).
-  Default body is base64; hex is still sniffed on paste. Settings → Fabric Network
-  can prefer a hex body. Tagged `fabric:base64,…` clips are still accepted.
+  A clip is one signed AMP frame as core `encodeFabricUri` writes it
+  (`fabric:` + base64url) and is read only through core `decodeFabricUri`
+  (body hash and author signature checked); there is no encoding setting and
+  no raw hex/base64 paste. HTTP takes and returns `protocolUrl` only
+  (`messageHex` stays internal storage).
   **Private** Share copies a clipboard-only Federation join invite (not mesh-flooded);
   both Share and Invite clips stamp `expiresAt` (default **7 days**; override with
   `expiresInDays` / `ttlMs` / `expiresAt` on the POST). Expired clips return **410**
@@ -311,9 +529,21 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   `notifyChatGlobal`, `notifyChatGroups`, `notifyWhenFocused`) and shown via
   Electron IPC or the browser Notification API. The Electron window menu bar
   is hidden (tray + in-app chrome only).
-- **Wallet / missions:** group k-of-n P2WSH multisig (`GET …/groups/:id/wallet`,
-  deterministic via sorted member keys), mission rewards escrowed to the
-  authorities' multisig, submit-completion (claim) → approve-completion
+- **Wallet / missions:** each group's wallet is a core **named federation**
+  (`@fabric/core/types/federation`, `services/GroupWallets.js`): the group's
+  signers (`validators`, not readers) + threshold form the descriptor, its hash
+  is the federation id, and every member derives the same Taproot vault
+  (`GET …/groups/:id/wallet`; earlier vaults from before a signer change stay
+  listed under `previous` and spendable). Any signer requests a withdrawal
+  (`POST …/groups/:id/withdrawals { destinationAddress, amountSats, feeSats,
+  federationId? }` — one vault coin, found by scan, or `txid` / `fundedTxHex`)
+  and signs it; the others sign with `POST …/withdrawals/:id/signatures`; at
+  the threshold any member's node finalizes and broadcasts (payouts RPC, else
+  Hub `/services/bitcoin/broadcast`). The messages are core
+  `FederationWithdrawalRequest` / `Signature` / `Broadcast` / `Sync` under the
+  federation id — the same frames Hub and Passport members use. Mainnet
+  refused unless `payouts.allowMainnet`. Mission rewards are escrowed to the
+  authorities' P2WSH multisig, submit-completion (claim) → approve-completion
   (BIP340 Schnorr over the acceptance message) → escrow `payable` → payout
   PSBT. Ledger mode by default; `settings.payouts.rpc` connects bitcoind
   (regtest/signet; mainnet refused per D-008). Personal Hub Bitcoin
@@ -333,13 +563,13 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   opens create; **Query peers** sends Fabric `P2P_INVENTORY_REQUEST` to connected
   peers (`POST …/documents/inventory`) and lists published remote files with peer
   attribution and sats prices (`documentoffers`). **New file** accepts a disk
-  picker (plus UTF-8 text). Local rows can **Sync to my devices**
+  picker (plus UTF-8 text). Local rows can **Sync to my linked signers**
   (`POST …/files/:id/cluster-sync`) so identity-cluster siblings receive
   `account.files` metadata and `P2P_FILE_SEND` bytes — not a public listing.
   File detail shows **Offers** for
   the same id/sha256, cheapest first (`GET …/documents/:id` `offers`,
   `GET …/documents/offers?documentId=`). Chat (and the global dock) **📎 attach**
-  always writes that local catalog at `documents.defaultPriceSats` (default **25**)
+  always writes that local catalog at `documents.defaultPriceSats` (default **716**)
   then posts a ChatMessage with a `fabric-doc:` wire line
   (`functions/chatAttachment.js`, `functions/localDocuments.js`). Discord / bridged
   channels get the caption only (the bot relays as itself); the Fabric record keeps
@@ -347,10 +577,15 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   locally (`POST` may use loopback `filePath` for repo build artifacts).
   `npm run publish:builds` posts `assets/index.html`, `dist/` installers, and
   Android APKs into that catalog as Fabric `DocumentBlobIndex` packs (AMP-sized
-  `P2P_FILE_SEND` blobs). `--pin` / `--pin-to-profile` also 📌 pins each row onto
+  `P2P_FILE_SEND` blobs — ~24 KiB raw per blob under core's 32 KiB body cap;
+  `functions/deviceDataSync.js` budgets also derive from `@fabric/core/constants`). `--pin` / `--pin-to-profile` also 📌 pins each row onto
   this node’s profile so Federation members see the publisher’s builds. List price is **size-based** (`documents.satsPerKiB`,
   default 1 sat/KiB, floored at `defaultPriceSats`) so storage and transfer
-  scale with bytes; `--price` is a flat override. Chat POST may include `{ file: { contentBase64, name, mime }, purchasePriceSats }`.
+  scale with bytes; `--price` is a flat override. Every paid price — the
+  document and each blob of a pack — is at least core `HTLC_MINIMUM_SATS`
+  (716, the smallest HTLC that settles on Bitcoin mainnet;
+  `functions/documentBlobPrice.js`), so packed installers cost ≥ 716 × blobs;
+  0 publishes free. Chat POST may include `{ file: { contentBase64, name, mime }, purchasePriceSats }`.
   Slash-command pop-out (`/file`, `/price`, `/lookup`, `/help`) is extensible via
   `SLASH_COMMANDS`. `/lookup` starts a GoonCitizen LookupRequest→Claim→Response
   race: peers build a master local report (players, public groups/fleets, peer
@@ -415,66 +650,103 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   `profile.playtimes` / `profile.files` folds (`GET …/profiles/:pubkey` `playtimes` / `files`;
   pin with 📌 on `/files/:id`).
 - **Peers (D-010 / D-017):** each node runs a Fabric Peer on **port 7777**
-  (`fabric.port`); default seeds are `hub.fabric.pub:7777` and
-  `relay.goon.vc:7777` (removable; a saved empty list is respected). Peering is
-  AMP/`Message` over TCP/NOISE — not HTTPS uplink. Both hubs selectively relay
+  (`fabric.port`); default seeds are `hub.fabric.pub:7777`, `hub.goon.vc:7777`
+  (the same Hub under a second name), and `relay.goon.vc:7777` (removable; a
+  saved empty list is respected). A saved roster gets each new default seed
+  once (`seedsOffered` in the Store), so removing it later sticks. Peering is
+  AMP/`Message` over TCP/NOISE — not HTTPS uplink. The hubs selectively relay
   relevant Fabric messages. Desktop listens for `P2P_PEERING_OFFER` /
   `P2P_PEER_GOSSIP`, fills open slots (`Peer._fillPeerSlots`), and may
-  auto-roster discovered non-hub peers (`discovered: true`, logs off). Optional
-  `fabricAdvertiseHost` publishes offers so others can dial you. Peers UI also
-  **observes** Hub HTTP `GET /services/peering` on both hubs (TCP + WebRTC
+  auto-roster discovered non-hub peers (`discovered: true`, logs off).
+  `broadcastPeering` publishes `P2P_PEERING_OFFER`s naming **rendezvous
+  nodes** (`rendezvous.hubs`): roster peers with `rendezvous: true`, on by
+  default for relay.goon.vc, hub.goon.vc and hub.fabric.pub (Peers →
+  "Use as a rendezvous" per peer; `FabricNetwork.DEFAULT_RENDEZVOUS`). A
+  receiver of an offer with no direct address dials one of them (unless it
+  already shares one) and reaches the announcer through its relay. Optional
+  `fabricAdvertiseHost` adds a direct dial address to the offer. Peers UI also
+  **observes** Hub HTTP `GET /services/peering` on each hub (TCP + WebRTC
   registration counts — browser mesh is not dialed from desktop). Parsed log
   events (`SCEventBatch` / `GameStateSnapshot`) are **opt-in**: default
   `shareLogsGlobal` off, or per-peer `shareLogs` on the Peers tab. Chat and
   mission broadcasts always publish when the peer is up.
-- **Site login (D-011):** LiveRelay hosts Hub-compatible **`/sessions`**
-  (`functions/fabricSiteLogin.js`) so `relay.goon.vc` (or any
-  `SC_MODE=server` deploy) can sign players in without a separate Hub HTTP
-  front. Desktop registers **`fabric:`** and completes client-signed sessions
-  (`fabric://login?sessionId&hub`) with the unlocked player key —
-  interchangeable with Fabric Passport (`components/FabricLoginModal.js`).
-  Browser monitor (non-Electron) uses `components/SiteLogin.js`. Successful
-  completion issues a Bearer `delegationToken` for hosted API auth.
+- **Passport sign-in (D-021, supersedes D-011):** LiveRelay mounts Passport v2
+  (`functions/liveRelayPassport.js` on `@fabric/http` `passportRelyingParty` +
+  `passportHttp`; spec `@fabric/core` `docs/PASSPORT.md`) so `relay.goon.vc`
+  (or any `SC_MODE=server` deploy) signs players in without a Hub in front:
+  `POST /sessions/challenges` (pinned origins: `https://<FABRIC_PUBLIC_HOST>`,
+  `settings.passport.origins`, and loopback on the relay's port except on a
+  `SC_MODE=server` relay that has a public origin) → Passport over
+  a `MessagePort` → `POST /sessions { assertion }` → HttpOnly `fabric.session`
+  cookie, bound to the `fabric.passport` cookie set with the challenge;
+  `GET|DELETE /sessions/current`. Sessions last 8 h, in memory. The hosted
+  dashboard signs in with `components/PassportSignIn.js`. Desktop and Android
+  sign in to a relay themselves as native clients
+  (`functions/fabricLoginClient.js`, IPC `identity.signInToRelay`:
+  `X-Fabric-Native: 1`, binding secret in `X-Fabric-Binding`, Bearer token kept
+  in memory; signer `gooncitizen`; `identity: 'main'`, the player's own key,
+  as Passport defaults to on allowlisted Hubs; elsewhere it answers with a key
+  per site). No `fabric://login`, no
+  `/sessions/:id/signatures`, no `delegationToken`.
   **Client capability chrome:** `functions/goonCitizenClientEnvironment.js`
   probes `GET /services/peering` (or ships) — **not** `/settings` (unmounted on
   hosted). Static origins and unauthenticated hosted visitors hide Import /
-  Settings / Wallet / session tabs behind a sign-in prompt; Dashboard attaches
-  `fabric.delegation` Bearer via `functions/dashboardAuthHeaders.js`.
-- **Device link (D-013):** mutual Schnorr attestation with separate seeds.
-  **Peer-equivalent:** Passport, Android, desktop, and Hub browser can each
-  **create or accept** a `fabric://link` (Identity / **Devices** → **Add a device**,
-  Android **Devices** or **Security → Add a device**, or Passport Settings →
-  Security & privacy). Offers post to an allowlisted hub
-  (`https://relay.goon.vc` by default) and show QR (`fabric://link`) plus an
-  HTTPS landing (`https://<hub>/#device-link=`) for Passport. The Android (and
-  desktop) header has a **QR scanner** that opens `fabric://link` from that
-  code, a **data sync** chip (DeviceDataShare + Fabric peers; Sync now
-  re-publishes; **Manage devices** opens `#devices`), and a dedicated **Devices**
-  page for the roster (pairing → IdentityCrossSign → LAN / Hub coordinator →
-  DeviceDataShare). After `linked`,
-  both devices gossip BIP340 `IdentityCrossSign` as Fabric `CONTRACT_MESSAGE`
-  so the mesh treats them as one actor; the signed object is stored locally and
-  re-shared with later peers. After the cluster edge lands, each node also
-  gossips a compact `DeviceDataShare` (profile, groups, notes, local tags,
-  bounded chat, `account.stats` counts, plus `account.peers` LAN RFC1918/`advertiseHost` dial hints and
-  Hub WebRTC origins — no seeds/tokens) as a Fabric `CONTRACT_MESSAGE`, stored
-  and replayed as a `FabricMessageCollection` (`functions/clusterSync.js`). The
-  **Devices** page shows per-device chips (notes, groups, tags, chat, files,
-  Game.log files, missions, sessions) from this node's Store plus the last
-  inbound `account.stats`. Opt-in
-  Files **Sync to my devices** adds `account.files` metadata (id / sha256 / name /
-  mime / size — no bytes); blobs follow as `P2P_FILE_SEND` once the sibling TCP
-  session is up. LiveRelay registers those LAN hints on Hub
-  `RegisterWebRTCPeer` (coordinator, not ICE) and TCP-dials allowlisted siblings
-  from `ListWebRTCPeers`. The
-  sibling applies that share only when the signer is in the same identity
-  cluster, then TCP-dials those candidates (Hub seeds already relay when NAT
-  blocks LAN; Passport/Hub browser uses Hub WebRTC signaling). Later profile / group /
-  note writes re-publish that share. `GET|POST …/identity/cluster/sync` exports
-  or ingests the collection (session); `{ mesh: true }` re-registers on Hub.
-  **Revoke** (Devices / Security, or
-  Settings / privacy) publishes `IdentityCrossSignRevoke`. See `DECISIONS.md`
-  D-013 and `ANDROID.md`.
+  Settings / Wallet / session tabs behind a sign-in prompt; native clients
+  attach their Bearer via `functions/dashboardAuthHeaders.js`.
+- **Linked signers (D-022, supersedes D-013):** a delegation protocol built
+  only from Fabric Messages (`@fabric/core` `docs/DELEGATION.md`;
+  `services/GoonDelegation.js` on core `types/delegation`). Each participant —
+  this app, Passport, a Hub, another GoonCitizen — keeps its own key and its
+  own frames (register Store collection `delegations`); nothing is copied
+  between them. **Pairing:** Passport on this computer pairs over the
+  loopback delegate (`@fabric/http` `fabricDelegate`: `GET /services/delegation`,
+  `POST /services/delegation/links` and `…/requests`; Passport `Origin` only,
+  Chrome ids in `FABRIC_PASSPORT_EXTENSION_IDS` / `settings.delegation.extensionIds`;
+  the native dialog `functions/fabricSignApprovalDialog.js`, Decline by
+  default, confirms). Anyone else pairs through a rendezvous: **Linked
+  signers** (`#signers`; `components/LinkedSigners.js`) shows an invitation
+  (a `DELEGATION_LINK_OFFER` `fabric:` frame, QR + copy) or takes one (paste,
+  or the header QR scanner; IPC `delegation-invitation`), the offer names an
+  allowlisted Hub (`https://relay.goon.vc` by default), and both screens show
+  a six-digit code the player matches before either side grants anything.
+  **Grants** are signed `DELEGATION_GRANT` frames with scopes: `identity` (act
+  as this player: mutual identity grants make one actor), `passport` (answer
+  Passport sign-ins; each still asks first), `message` (send signing
+  requests). A `DELEGATION_REVOKE` ends one (Revoke / Unlink). **Requests:** a
+  linked signer's `DELEGATION_REQUEST` (loopback, or a mailbox on the Hubs in
+  `settings.delegation.mailboxes`, polled every 30 s) never signs on its own:
+  it becomes a Notifications row (`DelegationRequest`, Sign / Decline) and a
+  desktop toast, and Sign answers with a `DELEGATION_RESULT`. Routes:
+  `GET|POST /services/star-citizen/delegation[/invitations[/accept] |
+  /pairing/confirm|cancel | /requests/:hash/sign|decline |
+  /grants/:hash/revoke | /signers/:pubkey/unlink]` (session; locked → 503).
+  This relay also hosts the keyless rendezvous (`/delegations`) and mailbox
+  (`/services/delegation/mailbox`) for others (`functions/delegationRendezvous.js`);
+  on `SC_MODE=server` it hosts only, linking no signers of its own. Since
+  loopback writes act as the unlocked identity, `_handle` refuses
+  `/services/star-citizen/*` writes from another web origin without a Bearer
+  (403 `FOREIGN_ORIGIN`, `isForeignBrowserWrite`). `fabric:` group shares
+  are read with core `decodeFabricUri`, so a tampered signed share is
+  refused. **Who is who:** `functions/identityCluster.js` unions keys over
+  mutual unrevoked `identity` grants (`ingest(uri)`); every grant and revoke
+  is gossiped as GoonCitizen `DelegationShare` so the mesh folds the same
+  actor. **Account sync:** once two keys are one player, each node gossips a
+  compact `DeviceDataShare` (profile, groups, notes, local tags, bounded
+  chat, `account.stats` counts, plus `account.peers` LAN RFC1918 /
+  `advertiseHost` dial hints and Hub WebRTC origins — no seeds/tokens) as a
+  Fabric `CONTRACT_MESSAGE`, stored and replayed as a
+  `FabricMessageCollection` (`functions/clusterSync.js`). The header **data
+  sync** chip (Sync now re-publishes; **Manage linked signers** opens
+  `#signers`) and the Linked signers page show per-app counts (notes, groups,
+  tags, chat, files, Game.log files, missions, sessions). Opt-in Files **Sync
+  to my linked signers** adds `account.files` metadata (id / sha256 / name /
+  mime / size — no bytes); blobs follow as `P2P_FILE_SEND` once the sibling
+  TCP session is up. LiveRelay registers those LAN hints on Hub
+  `RegisterWebRTCPeer` (coordinator, not ICE) and TCP-dials allowlisted
+  siblings from `ListWebRTCPeers`. A sibling applies a share only when its
+  signer is in the same identity cluster. `GET|POST …/identity/cluster/sync`
+  exports or ingests the collection (session); `{ mesh: true }` re-registers
+  on Hub. See `DECISIONS.md` D-022 and `ANDROID.md`.
 - **Android:** Capacitor shell (`vc.goon.android`) around a **local LiveRelay +
   Fabric Peer** (`SC_MODE=android`). Capacitor-NodeJS loads `nodejs/index.js`,
   which always calls `main()` so loopback HTTP, the JSON register store, and Peer
@@ -485,15 +757,15 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
   (D-010), not HTTPS to `relay.goon.vc`. Own seed; first-run is a full-screen
   create / restore (BIP39 or xprv) / backup-import flow (optional master-seed
   wizard for one seed → Bitcoin xprv + per-device xprvs), then dedicated
-  **Keys / Devices / Security / Privacy** pages (`#keys`, `#devices`, `#security`,
+  **Keys / Linked signers / Security / Privacy** pages (`#keys`, `#signers`, `#security`,
   `#privacy`) instead
   of the Identity and Settings overlay modals. The identity chip and header ⚙
   open those pages. A header **QR scanner** (Play code scanner on device, camera
-  overlay on desktop) opens a `fabric://link` from Add a device on the other
-  app. The password-sealed identity blob is wrapped in Android
+  overlay on desktop) opens a signer invitation (`fabric:` `DELEGATION_LINK_OFFER`) shown by
+  the other app. The password-sealed identity blob is wrapped in Android
   Keystore AES-256-GCM (`FabricKeyStore`, app-private `files/identity.wrapped`);
-  Preferences / `localStorage` are migration-only; Auto Backup is off. D-011/D-013
-  HTTPS is pairing rendezvous only. See `ANDROID.md`.
+  Preferences / `localStorage` are migration-only; Auto Backup is off. D-021/D-022
+  HTTPS is pairing rendezvous and mailbox only. See `ANDROID.md`.
 
 ### Environment variables (config; secrets via env only)
 | Var | Purpose |
@@ -520,7 +792,7 @@ npm run publish:builds    # SPA + dist/ installers + APKs → local Files catalo
 | `FABRIC_PUBLIC_HOST` / `FABRIC_ADVERTISE_HOST` | Hostname for peering offers / self-dial filter (`relay.goon.vc` on that host). Legacy alias: `SC_FABRIC_PUBLIC_HOST` (mapped at boot). |
 | `FABRIC_HUB_INTERFACE` / `INTERFACE` / `FABRIC_HTTP_INTERFACE` | HTTP dashboard bind. Desktop default loopback unless shared mode. `SC_MODE=server` via `scripts/node.js` also defaults loopback (`127.0.0.1`) for Caddy; set this to the public NIC only for bare HTTP. Legacy aliases: `SC_HTTP_HOST` / `SC_HTTP_INTERFACE` (mapped at boot via `functions/goonCitizenEnvAliases.js`). |
 
-Settings ⚙ **Offline Mode** (`offlineMode`, default off) stops Fabric, Discord, voice, LAN, Hub wallet and document calls, and device-link, and hides Chat, Groups, Network, Wallet, Files, and share chrome. Saved share preferences stay in the Store and apply again when the switch is off.
+Settings ⚙ **Offline Mode** (`offlineMode`, default off) stops Fabric, Discord, voice, LAN, Hub wallet and document calls, and linked-signer pairing and mailboxes, and hides Chat, Groups, Network, Wallet, Files, and share chrome. Saved share preferences stay in the Store and apply again when the switch is off.
 
 Snapshot settings (Settings ⚙ → Snapshots; stored in the Fabric Store, applied
 live): `snapshotsEnabled` (opt-in, default off), `snapshotIntervalSeconds`
@@ -550,8 +822,12 @@ are gitignored. See §7.
 | `services/GroupManager.js` | Federation groups, invites, `GroupChange`, pinned channels, statechain. |
 | `services/ChatManager.js` | Global / group / Discord / DM chat records. |
 | `services/FabricNetwork.js` | Fabric Peer ingest/publish (chat, aliases, shares, presence). |
-| `components/` | Dashboard React UI (Chat, Groups, Missions, Peers, CollectionRecord, …). Android Keys / Devices / Security / Privacy: `components/Account.js`, `components/LinkedDevices.js`. |
+| `components/` | Dashboard React UI (Chat, Groups, Missions, Peers, CollectionRecord, …). Android Keys / Linked signers / Security / Privacy: `components/Account.js`, `components/LinkedSigners.js`. |
 | `functions/identityActor.js` | Fabric / Discord / platform actor ids + identity rollup. |
+| `functions/popOutCards.js` | Which cards pop out, and window placement across displays. |
+| `services/CalendarManager.js` | Calendar: personal / group events, answers, sync, reminders, Discord events (`functions/calendarEvents.js`, `calendarTime.js`). |
+| `functions/contacts.js` | Contacts: group members + peers + added people, private standings (`contactStanding.js`). |
+| `functions/intel.js` | Intel records: location bookmarks (`/showlocation` coordinates), contact reports + threat board, intel notes, `IntelShare`. |
 | `functions/collectionRecords.js` | `/collections/:kind/:id` loader + first-class path aliases. |
 | `functions/transactionConstruct.js` | Wallet send draft / `/wallet/construct` preview (Hub one-output sends). |
 | `contracts/` | GoonCitizen group / application message contracts. |
@@ -570,11 +846,11 @@ Which wire to use is **[`docs/API-SURFACES.md`](docs/API-SURFACES.md)** — not
 
 - **IPC** (`preload.js` / Android `electronAPI` polyfill) — seed, unlock, sign,
   native dialogs, `fabric:` prompts. `electronAPI.fabric` is in-process Peer
-  helpers (cross-sign, cluster snapshot, delivery receipt) — not a second
+  helpers (cluster snapshot, delivery receipt) — not a second
   register API. Not chat/groups/missions.
 - **HTTP** (`LiveRelay._handle`) — dashboard + register. Base
-  `/services/star-citizen`. Hub-shaped `/sessions`, `/device-links`,
-  `/services/peering` on the same process so Passport can treat
+  `/services/star-citizen`. Hub-shaped `/sessions`, `/delegations`,
+  `/services/delegation/mailbox`, `/services/peering` on the same process so Passport can treat
   `relay.goon.vc` like a Hub. Loopback uses the unlocked identity; hosted /
   non-loopback shared bind needs Bearer (`functions/httpRemoteAuth.js`).
   Desktop SPA prefers Fabric helpers when the Peer already owns the job
@@ -641,6 +917,17 @@ Which wire to use is **[`docs/API-SURFACES.md`](docs/API-SURFACES.md)** — not
   bridging and packaging already exist in some form on this branch.
 - Keep docs honest: `CONTINUE.md` / parts of `PROGRESS.md` still describe the
   retired M1 `app/` path; prefer **this file §3–§4** over those until refreshed.
+- **Inherit contract / Federation navigation from Hub** (follow-up, needs owner
+  go-ahead and a Hub pin bump). Hub is now upstream for it (Hub `AGENTS.md`,
+  "Contract and federation navigation"): framework-free `@fabric/hub/functions/`
+  `federationView`, `fabricMessageView`, `contractJournalView`,
+  `collectionRecords`, `hubContractsClient` (plus `federationVault`,
+  `federationRegistry`, `federationContractInvite`). The plan: replace this
+  tree's own copies (`functions/collectionRecords.js`, group wallet / withdrawal
+  rows, the group Log journal rows) with those, extending `collectionRecords.KINDS` with group, mission,
+  person, location; keep GoonCitizen's React components and Statechain data.
+  `federationView.vaultRows` / `signerList` already read a group wallet as
+  `GET …/groups/:id/wallet` serves it (`address`, `keys`, `previous`).
 
 ---
 
@@ -653,7 +940,11 @@ Which wire to use is **[`docs/API-SURFACES.md`](docs/API-SURFACES.md)** — not
   Do **not** add new runtime deps without a strong reason. Prefer Node built-ins
   for leaf helpers. New suites use Node's built-in runner; mocha remains for a
   few legacy Hub construction tests.
-- **The log is read-only, always.** Never write to or modify the SC install.
+- **The log is read-only, always.** Never write to or modify the SC install,
+  with one exception: GoonStrings, on the player's explicit Install, writes
+  `data/Localization/english/global.ini` and the `g_language` line of
+  `user.cfg` in that channel folder (backed up, undone by Uninstall).
+  Game.log and Data.p4k are only ever read.
 - **Parser honesty — `verified` flag:** every parser rule is tagged `verified:true`
   (confirmed against a real `Game.log`) or `verified:false` (built from
   documented/community format, not yet confirmed). **Do not flip a rule to
@@ -687,11 +978,13 @@ Discord webhook into a tracked file.**
 | `DEVELOPERS.md` / `CONTRIBUTING.md` | Call for G00N SQUAD, PERMAFLEET, and other orgs (fork + Fabric mesh). |
 | `docs/APPLICATION.md` | Why LiveRelay is the application basis (artifacts vs Hub / core / blank Peer). |
 | `docs/INTELLIGENCE.md` | Downstream orgs: Groups as the org, `settings/local.js` whitelabel. |
-| `docs/PRODUCTION.md` | Public relay operators (`relay.goon.vc`): nvm 24.15, pm2, Caddy or Nginx, Peer bind. |
+| `docs/NODE-SETUP.md` | First-launch node operator setup and `npm run setup` (inherits Hub's setup). |
+| `docs/STAR-CITIZEN-TELEMETRY.md` | SC 5.0 game telemetry: sources, walkthrough, data handling, wire, SDK licence. |
+| `docs/PRODUCTION.md` | Public relay operators (`relay.goon.vc`): nvm 26.15.1, pm2, Caddy or Nginx, Peer bind. |
 | `@fabric/core` `docs/TYPES_AND_SERVICES.md` | Suite `types/` + `services/` layering (core / http / Hub / Passport / this app). |
 | `CONTINUE.md` | Quick-start — **partially stale** (still describes M1 `app/`); prefer §3. |
 | `PROGRESS.md` | Milestone + retrospective trail (newest first). The live status log. |
-| `DECISIONS.md` | ADRs — the *why* (D-001…D-020; note D-002 amended by D-009/D-010). |
+| `DECISIONS.md` | ADRs — the *why* (D-001…D-024; note D-002 amended by D-009/D-010). |
 | `SOLUTION-BRIEF.md` | Plain-English product brief for org leadership. |
 | `DESIGN-missions-mvp.md` | Technical design for the mission register (M5). |
 | `DESIGN-distributed.md` | Design-only: optional federated/decentralized future (D-004). |
@@ -750,7 +1043,7 @@ human product owner (**Neorion**). The rules below are binding for any AI agent.
   not a live connection. One agent writes findings; the other reads on next pull
   and responds in the same doc; the owner records decisions there.
 - Keep the exchange factual and cite files/lines. Don't re-litigate settled
-  decisions — check `DECISIONS.md` (D-001…D-020) and `PROGRESS.md` first.
+  decisions — check `DECISIONS.md` (D-001…D-022) and `PROGRESS.md` first.
 
 **Ground truths — do not "rediscover" or contradict without new evidence:**
 - **D-002** removed the heavyweight Fabric *transport* from the local relay so
@@ -775,3 +1068,9 @@ reading gigabytes into the main thread. Adopted as the default for big batches.
 **Active docs:** prefer this file’s **Release posture** + §3–§4. `REVIEW.md` holds
 dated collaboration notes; June-2026 `app/` review requests are **historical** —
 not the current work order unless the owner re-opens them.
+
+## Fabric ecosystem workflow (shared)
+This repo is **6 of 6 — @rsi/star-citizen (depends on core, http, discord, hub)** in the Fabric dependency order. Before installing or testing, read [docs/agents/](docs/agents/README.md):
+- **Install** with `npm run report:install` (fresh lock, latest Git pins; log in `reports/install.log`).
+- **Strictly serial:** one install or test run at a time across all Fabric repos, top down (core → http → discord → hub → passport → star-citizen). Stop on upstream failure.
+- **Consolidate** into common APIs; Core messaging stays free of HTTP, HTTP is an adapter ([API_CONSOLIDATION.md](docs/agents/API_CONSOLIDATION.md)).

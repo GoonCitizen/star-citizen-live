@@ -117,6 +117,6 @@ describe('Settings voice', () => {
     assert.match(text, /Push-to-talk/);
     assert.match(text, /Shift\+Tab/);
     assert.match(text, /Rebind/);
-    assert.match(text, /hub\.fabric\.pub/);
+    assert.match(text, /sealed to each player/);
   });
 });

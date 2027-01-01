@@ -8,6 +8,8 @@ const LiveRelay = require('../../services/LiveRelay');
 const Group = require('../../types/Group');
 const GroupManager = require('../../services/GroupManager');
 const { createIdentity, signEnvelope, keyFromIdentity } = require('../../functions/identity');
+const { passportLogin } = require('../helpers/passportLogin');
+const { FEDERATION_WITNESS } = require('@fabric/core/types/key').TAGS;
 
 const BASE = '/services/star-citizen';
 
@@ -26,11 +28,8 @@ function request (port, method, path, payload, token) {
   });
 }
 
-async function login (port, identity) {
-  const envelope = signEnvelope(identity, { intent: 'login', ts: new Date().toISOString() });
-  const res = await request(port, 'POST', `${BASE}/auth`, envelope);
-  assert.strictEqual(res.status, 200, `login should succeed: ${JSON.stringify(res.body)}`);
-  return res.body.data.token;
+function login (port, identity) {
+  return passportLogin(port, identity);
 }
 
 // ---- Group type ----
@@ -56,7 +55,7 @@ test('Group verifies k-of-n Schnorr multisignatures and ignores outsiders', () =
   const group = new Group({ id: 'g', name: 'Fleet', creator: a.pubkey, members: [a.pubkey, b.pubkey, c.pubkey], threshold: 2 });
 
   const message = JSON.stringify({ action: 'validate', claimId: 'claim-1' });
-  const sign = (identity) => keyFromIdentity(identity).signSchnorr(Buffer.from(message)).toString('hex');
+  const sign = (identity) => keyFromIdentity(identity).signSchnorr(Buffer.from(message), FEDERATION_WITNESS).toString('hex');
 
   assert.strictEqual(group.verifyMultiSignature({ message, signatures: { [a.pubkey]: sign(a), [b.pubkey]: sign(b) } }), true, '2-of-3 passes');
   assert.strictEqual(group.verifyMultiSignature({ message, signatures: { [a.pubkey]: sign(a) } }), false, '1-of-3 fails');
@@ -75,18 +74,29 @@ test('GroupManager lifecycle: create, add/remove member, audit chain', async () 
   assert.ok(g.id);
   assert.deepStrictEqual(new Set(g.members), new Set([a.pubkey, b.pubkey]));
 
-  await gm.addMember(g.id, c.pubkey, b.pubkey); // member adds member
-  assert.strictEqual(gm.getGroup(g.id).members.length, 3);
+  await gm.addMember(g.id, c.pubkey, b.pubkey); // member adds a reader
+  const added = gm.getGroup(g.id);
+  assert.strictEqual(added.members.length, 3);
+  assert.strictEqual(added.isSigner(c.pubkey), false);
 
   await assert.rejects(gm.addMember(g.id, createIdentity().pubkey, createIdentity().pubkey), /forbidden/);
-  await assert.rejects(gm.removeMember(g.id, c.pubkey, b.pubkey), /only the creator/);
-  await gm.removeMember(g.id, c.pubkey, a.pubkey);
+  await assert.rejects(gm.removeMember(g.id, c.pubkey, c.pubkey), /only signers/);
+  await gm.removeMember(g.id, c.pubkey, b.pubkey);
   assert.strictEqual(gm.getGroup(g.id).members.length, 2);
   await assert.rejects(gm.removeMember(g.id, a.pubkey, a.pubkey), /creator cannot be removed/);
 
+  await gm.addMember(g.id, c.pubkey, a.pubkey);
+  await gm.promoteMember(g.id, c.pubkey, b.pubkey);
+  assert.strictEqual(gm.getGroup(g.id).isSigner(c.pubkey), true);
+  assert.deepStrictEqual(gm.groupsFor(b.pubkey).map((x) => x.id), [g.id]);
+  await gm.removeMember(g.id, b.pubkey, a.pubkey);
+  const left = gm.getGroup(g.id);
+  assert.ok(!left.members.includes(b.pubkey));
+  assert.ok(left.threshold <= left.validators.length);
+  assert.deepStrictEqual(gm.groupsFor(b.pubkey).map((x) => x.id), []);
+
   assert.strictEqual(gm.verifyAudit(), true);
   assert.ok(gm.audit.length >= 3);
-  assert.deepStrictEqual(gm.groupsFor(b.pubkey).map((x) => x.id), [g.id]);
 });
 
 test('GroupManager subgroups: parentId, tree membership, depth guard', async () => {
@@ -138,9 +148,9 @@ test('hosted mode: login session, group CRUD, and membership-scoped missions', a
     const anon = await request(port, 'POST', `${BASE}/groups`, { name: 'X' });
     assert.strictEqual(anon.status, 401);
 
-    // Bad login: stale timestamp.
-    const stale = signEnvelope(alice, { intent: 'login', ts: new Date(Date.now() - 10 * 60 * 1000).toISOString() });
-    assert.strictEqual((await request(port, 'POST', `${BASE}/auth`, stale)).status, 401);
+    // The v1 envelope login is gone.
+    const stale = signEnvelope(alice, { intent: 'login', ts: new Date().toISOString() });
+    assert.notStrictEqual((await request(port, 'POST', `${BASE}/auth`, stale)).status, 200);
 
     const aliceToken = await login(port, alice);
     const bobToken = await login(port, bob);

@@ -19,7 +19,7 @@ const ROOT = path.resolve(__dirname, '..');
 /**
  * @param {object} [opts]
  * @param {boolean} [opts.allowLocalIdentityFallback=true]
- * @returns {{ xprv: string }|{ mnemonic: string }|null}
+ * @returns {{ xprv: string }|null}
  */
 function loadPeerKeySettings (opts = {}) {
   const allowLocal = opts.allowLocalIdentityFallback !== false;
@@ -27,9 +27,7 @@ function loadPeerKeySettings (opts = {}) {
     allowLocalIdentityFallback: allowLocal
   });
   if (!identity) return null;
-  if (identity.xprv) return { xprv: identity.xprv };
-  if (identity.mnemonic) return { mnemonic: identity.mnemonic };
-  return null;
+  return identity.xprv ? { xprv: identity.xprv } : null;
 }
 
 function loadAdminToken () {
@@ -53,7 +51,8 @@ function loadAdminToken () {
 
 /**
  * Mint a Hub admin token from the local operator key (production publisher).
- * Prefers HD master (`FABRIC_XPRV`) so Hub `SetupService._rootKey` verifies it;
+ * Signs with account 0 of the operator master (`FABRIC_XPRV`) on the Hub network,
+ * the Fabric identity key Hub `SetupService` verifies;
  * optionally also mint from a derived Peer key.
  *
  * Does not log the token.
@@ -68,11 +67,10 @@ function mintOperatorAdminToken (keySettings, opts = {}) {
   if (!keySettings || typeof keySettings !== 'object') {
     return { token: '', source: null, pubkeyPrefix: null };
   }
-  const Key = require('@fabric/core/types/key');
   let mint;
   let writeToken = null;
   try {
-    const home = require('@fabric/core/functions/fabricHomeEnv');
+    const home = require('@fabric/core/types/environment');
     mint = home.mintHubAdminToken;
     writeToken = typeof home.writeHubAdminToken === 'function' ? home.writeHubAdminToken : null;
   } catch (_) {
@@ -90,7 +88,9 @@ function mintOperatorAdminToken (keySettings, opts = {}) {
   const persist = opts.persist !== false;
   const candidates = [];
   try {
-    candidates.push({ key: new Key(keySettings), source: 'operator-master' });
+    const { restoreIdentity, protocolKeyFromIdentity } = require('./identity');
+    const identity = restoreIdentity(Object.assign({}, keySettings, { account: 0, network: opts.network }));
+    candidates.push({ key: protocolKeyFromIdentity(identity), source: 'operator-identity' });
   } catch (_) { /* invalid settings */ }
   if (opts.derivedKey) {
     candidates.push({ key: opts.derivedKey, source: 'operator-derived' });
@@ -155,6 +155,50 @@ function isProductionRegistryHubUrl (url) {
  */
 function isProductionHubPeer (peer) {
   return /(?:^|[.])hub\.fabric\.pub(?::|\s|$)/i.test(String(peer || ''));
+}
+
+/**
+ * X-only id for a compressed or x-only pubkey, or ''.
+ * @param {*} value
+ * @returns {string}
+ */
+function registryKeyId (value) {
+  const s = String(value || '').trim().toLowerCase();
+  if (/^0[23][0-9a-f]{64}$/.test(s)) return s.slice(2);
+  return /^[0-9a-f]{64}$/.test(s) ? s : '';
+}
+
+/**
+ * Why these Hubs are not one playnet registry. Two names on one key, or two
+ * block-1 hashes, cannot take a mainnet deposit.
+ * @param {Array<{ name?: string, pubkey?: string, federationPubkey?: string, block1?: string }>} hubs
+ * @returns {string[]}
+ */
+function playnetRegistryProblems (hubs) {
+  const list = Array.isArray(hubs) ? hubs.filter(Boolean) : [];
+  const problems = [];
+  const shared = (field, label) => {
+    const by = new Map();
+    for (const hub of list) {
+      const id = registryKeyId(hub[field]);
+      if (!id) continue;
+      const name = hub.name || hub.url || 'hub';
+      by.set(id, (by.get(id) || []).concat(name));
+    }
+    for (const names of by.values()) {
+      if (names.length > 1) problems.push(`${names.join(' and ')} share one ${label}`);
+    }
+  };
+  shared('pubkey', 'Hub key');
+  shared('federationPubkey', 'federation key');
+  const chains = new Map();
+  for (const hub of list) {
+    if (!hub.block1) continue;
+    const name = hub.name || hub.url || 'hub';
+    chains.set(hub.block1, (chains.get(hub.block1) || []).concat(name));
+  }
+  if (chains.size > 1) problems.push(`${chains.size} separate chains (block 1 differs)`);
+  return problems;
 }
 
 /**
@@ -374,7 +418,7 @@ function listAcceptAdminTokenCandidates (keySettings, opts = {}) {
     try {
       let mint;
       try {
-        mint = require('@fabric/core/functions/fabricHomeEnv').mintHubAdminToken;
+        mint = require('@fabric/core/types/environment').mintHubAdminToken;
       } catch (_) {
         const Token = require('@fabric/core/types/token');
         mint = (issuer) => new Token({
@@ -407,7 +451,7 @@ function resolveAcceptAdminToken (keySettings, opts = {}) {
   if (!list.length) return { token: '', source: null, pubkeyPrefix: null };
   const first = list[0];
   // Persist a mint when that is what we selected and persist≠false
-  if (opts.persist !== false && first.source === 'operator-master' && keySettings) {
+  if (opts.persist !== false && first.source === 'operator-identity' && keySettings) {
     mintOperatorAdminToken(keySettings, opts);
   }
   return first;
@@ -446,10 +490,13 @@ function extractHubPubkey (status) {
  * @returns {Promise<object>}
  */
 async function preflightOperatorAlignment (keySettings, opts = {}) {
-  const Key = require('@fabric/core/types/key');
   let localPubkey = null;
   try {
-    if (keySettings) localPubkey = String(new Key(keySettings).pubkey || '').toLowerCase();
+    if (keySettings) {
+      const { restoreIdentity } = require('./identity');
+      const identity = restoreIdentity(Object.assign({}, keySettings, { account: 0, network: opts.network }));
+      localPubkey = String(identity.pubkey || '').toLowerCase();
+    }
   } catch (_) { /* ignore */ }
 
   const baseUrl = opts.baseUrl || hubRpcBase();
@@ -901,6 +948,7 @@ module.exports = {
   acceptTrackedWithTokenCascade,
   hubRpcBase,
   productionPlaynetTarget,
+  playnetRegistryProblems,
   PRODUCTION_HUB_HTTP,
   PRODUCTION_PLAYNET_PEERS,
   LOCAL_HUB_HTTP_DEFAULT,

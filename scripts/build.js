@@ -53,14 +53,16 @@ const LocationPicker = require('../components/LocationPicker');
 const StarMap = require('../components/StarMap');
 const GroupComposition = require('../components/GroupComposition');
 const Fleet = require('../components/Fleet');
+const Knowledge = require('../components/Knowledge');
 const Settings = require('../components/Settings');
+const NodeSetup = require('../components/NodeSetup');
 const Wallet = require('../components/Wallet');
 const WalletConstruct = require('../components/WalletConstruct');
 const DataSyncStatus = require('../components/DataSyncStatus');
-const FabricLoginModal = require('../components/FabricLoginModal');
 const PubkeyEmoji = require('../components/PubkeyEmoji');
 const GroupOfferModal = require('../components/GroupOfferModal');
 const ActiveVoicePanel = require('../components/ActiveVoicePanel');
+const PopOutCard = require('../components/PopOutCard');
 
 async function main () {
   const result = await esbuild.build({
@@ -85,6 +87,24 @@ async function main () {
         setup (build) {
           const shim = path.join(root, 'functions', 'browserEvents.js');
           build.onResolve({ filter: /^events$/ }, () => ({ path: shim }));
+        }
+      },
+      {
+        // @fabric/core lazily requires Node-only modules from browser-reachable
+        // types (bech32 → services/lightning → machine → worker_threads;
+        // documentBook → cli → blessed). The dashboard never takes those
+        // paths, but esbuild follows every require(), and the jspm
+        // worker_threads polyfill uses top-level await (illegal in iife).
+        name: 'node-only-stubs',
+        setup (build) {
+          build.onResolve({ filter: /^(node:)?worker_threads$|^blessed$|^term\.js$|^pty\.js$/ }, (args) => ({
+            path: args.path,
+            namespace: 'node-only-stub'
+          }));
+          build.onLoad({ filter: /.*/, namespace: 'node-only-stub' }, () => ({
+            contents: 'module.exports = {};',
+            loader: 'js'
+          }));
         }
       },
       {
@@ -116,9 +136,9 @@ async function main () {
 <style>
 ${Dashboard.CSS}
 ${Onboarding.CSS}
+${NodeSetup.CSS}
 ${Identity.CSS}
 ${Account.CSS || ''}
-${FabricLoginModal.CSS || ''}
 ${PubkeyEmoji.CSS || ''}
 ${GroupOfferModal.CSS || ''}
 ${Chat.CSS}
@@ -149,12 +169,14 @@ ${LocationPicker.CSS || ''}
 ${StarMap.CSS || ''}
 ${GroupComposition.CSS || ''}
 ${Fleet.CSS}
+${Knowledge.CSS}
 ${Settings.CSS}
 ${Wallet.CSS}
 ${WalletConstruct.CSS || ''}
 ${DataSyncStatus.CSS || ''}
 ${ActiveVoicePanel.CSS || ''}
 ${Dashboard.CHROME_CSS || ''}
+${PopOutCard.CSS}
 </style>
 </head>
 <body>

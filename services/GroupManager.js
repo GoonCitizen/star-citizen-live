@@ -22,7 +22,7 @@ const EventEmitter = require('events');
 
 const Group = require('../types/Group');
 const { Store } = require('../types/Store');
-const { pubkeysMatch } = require('../functions/identity');
+const { pubkeysMatch, pubkeyXOnly } = require('../functions/identity');
 const {
   GROUP_CONTRACT_NAME,
   groupContractDefinition,
@@ -524,9 +524,12 @@ class GroupManager extends EventEmitter {
       { name: GROUP_CONTRACT_NAME, parentContractId: gooncitizenContractId() }
     );
 
-    // Fold roster from Statechain content when present.
+    // Fold roster from Statechain content when present. A batch that adds no
+    // entries carries nothing newer than this peer has, and a member added by a
+    // GroupChange (kept on the record, not the journal) must survive it.
     const content = merged.content || {};
-    if (Array.isArray(content.members) && content.members.length) {
+    const rosterKnown = Array.isArray(data.members) && data.members.length > 0;
+    if (Array.isArray(content.members) && content.members.length && (merged.applied > 0 || !rosterKnown)) {
       data.members = content.members.slice();
       if (Array.isArray(content.signers) && content.signers.length) {
         data.validators = content.signers.slice();
@@ -540,6 +543,9 @@ class GroupManager extends EventEmitter {
         data.validators = data.members.slice();
       }
       this._syncPolicyFromSigners(data);
+    }
+    if (content.cosigners && typeof content.cosigners === 'object') {
+      data.cosigners = Object.assign({}, data.cosigners, content.cosigners);
     }
     data.contractId = contractId;
     data._contractDefinition = definition;
@@ -591,7 +597,8 @@ class GroupManager extends EventEmitter {
     if (data.contractId && invite.contractId && data.contractId !== invite.contractId) {
       throw new Error('invite contract does not match group');
     }
-    const role = String(invite.role || 'signer').toLowerCase() === 'reader' ? 'reader' : 'signer';
+    const requested = invite.role == null || invite.role === '' ? 'reader' : String(invite.role).toLowerCase();
+    const role = requested === 'signer' ? 'signer' : 'reader';
     if (!this._memberMatch(new Group(data), pubkey)) {
       data.members = data.members.concat([pubkey]);
       if (!Array.isArray(data.validators) || !data.validators.length) {
@@ -681,9 +688,10 @@ class GroupManager extends EventEmitter {
         skipped: existing.status === 'adopted' ? 'already-adopted' : 'duplicate'
       };
     }
-    const role = String(opts.role || invite.role || 'signer').toLowerCase() === 'reader'
-      ? 'reader'
-      : 'signer';
+    const requested = opts.role != null && opts.role !== ''
+      ? opts.role
+      : (invite.role != null && invite.role !== '' ? invite.role : 'reader');
+    const role = String(requested).toLowerCase() === 'signer' ? 'signer' : 'reader';
     const proposal = gcp.createProposalRecord({
       id,
       groupId,
@@ -716,7 +724,8 @@ class GroupManager extends EventEmitter {
   }
 
   /**
-   * Apply a remote GroupChange. Actions: member.add | member.remove | update.
+   * Apply a remote GroupChange. Actions: member.add | member.remove | update |
+   * cosigner.set (a member ties their wallet cosigner key to their identity).
    * Idempotent where possible. The AMP signer (`source`) is the capability —
    * `change.actor` is not trusted.
    * @param {Object} change
@@ -750,16 +759,50 @@ class GroupManager extends EventEmitter {
       if (!Array.isArray(data.validators) || !data.validators.length) {
         data.validators = this._signerList(data);
       }
-      const role = String(change.role || 'signer').toLowerCase() === 'reader' ? 'reader' : 'signer';
+      const requested = change.role == null || change.role === '' ? 'reader' : String(change.role).toLowerCase();
+      const role = requested === 'signer' ? 'signer' : 'reader';
       if (role === 'signer' && !data.validators.some((v) => this.sameActor(v, pubkey))) {
         data.validators = data.validators.concat([pubkey]);
       }
+    } else if (action === 'signer.promote') {
+      const pubkey = String(change.member || '').trim();
+      if (!Group.isValidPubkey(pubkey)) return { group: null, applied: false, skipped: 'bad-member' };
+      if (!data.members.some((m) => this.sameActor(m, pubkey))) {
+        return { group: new Group(data).toJSON(), applied: false, skipped: 'not-member' };
+      }
+      if (!Array.isArray(data.validators) || !data.validators.length) {
+        data.validators = this._signerList(data);
+      }
+      if (data.validators.some((v) => this.sameActor(v, pubkey))) {
+        return { group: new Group(data).toJSON(), applied: false, skipped: 'already-signer' };
+      }
+      data.validators = data.validators.concat([pubkey]);
     } else if (action === 'member.remove') {
       const pubkey = String(change.member || '').trim();
       if (pubkey === data.creator) return { group: null, applied: false, skipped: 'creator' };
       data.members = data.members.filter((m) => m !== pubkey);
       data.validators = this._signerList(data).filter((m) => m !== pubkey);
       data.threshold = Math.min(data.threshold, data.validators.length || 1);
+      if (data.cosigners) delete data.cosigners[pubkeyXOnly(pubkey)];
+    } else if (action === 'cosigner.set') {
+      const { verifyGroupCosigner } = require('../functions/groupCosigner');
+      const record = {
+        member: String(change.member || '').toLowerCase(),
+        cosigner: String(change.cosigner || '').toLowerCase(),
+        proof: change.proof,
+        endorsement: change.endorsement,
+        network: String(change.network || '').toLowerCase()
+      };
+      if (!data.contractId || !verifyGroupCosigner(record, data.contractId)) {
+        return { group: new Group(data).toJSON(), applied: false, skipped: 'bad-cosigner' };
+      }
+      const x = pubkeyXOnly(record.member);
+      const held = data.cosigners && data.cosigners[x] && data.cosigners[x][record.network];
+      if (held && held.cosigner === record.cosigner) {
+        return { group: new Group(data).toJSON(), applied: false, skipped: 'unchanged' };
+      }
+      data.cosigners = Object.assign({}, data.cosigners);
+      data.cosigners[x] = Object.assign({}, data.cosigners[x], { [record.network]: record });
     } else if (action === 'update' && change.patch && typeof change.patch === 'object') {
       const patch = change.patch;
       if (patch.name !== undefined) data.name = String(patch.name || data.name);
@@ -811,7 +854,7 @@ class GroupManager extends EventEmitter {
     this._appendGroupStatechain(json.id, {
       id: changeId || this._id('gchg'),
       type: 'GroupChange',
-      message: {
+      message: Object.assign({
         id: changeId,
         action,
         groupId: json.id,
@@ -823,7 +866,14 @@ class GroupManager extends EventEmitter {
         via: change.via || null,
         inviteId: change.inviteId || null,
         ts: change.ts || new Date().toISOString()
-      },
+      }, action === 'cosigner.set'
+        ? {
+            cosigner: change.cosigner,
+            proof: change.proof,
+            endorsement: change.endorsement,
+            network: change.network
+          }
+        : {}),
       acceptedAt: change.ts || new Date().toISOString()
     });
     if (change.proposalId) {
@@ -858,7 +908,12 @@ class GroupManager extends EventEmitter {
       if (this._memberMatch(g0, signer)) return true;
       return this._pendingInviteAuthorizesMemberAdd(data, change, signer);
     }
-    if (action === 'member.remove') return this.sameActor(data.creator, signer);
+    if (action === 'member.remove' || action === 'signer.promote') return g0.isSigner(signer);
+    if (action === 'cosigner.set') {
+      const member = String((change && change.member) || '');
+      return pubkeysMatch(member, signer) &&
+        (data.members || []).some((m) => pubkeysMatch(m, member));
+    }
     if (action === 'update') {
       const p = patch && typeof patch === 'object' ? patch : {};
       const { isPinnedMessagesOnlyPatch } = require('../functions/chatMessagePins');
@@ -881,9 +936,16 @@ class GroupManager extends EventEmitter {
     if (via && via !== 'FederationContractInvite' && !inviteId) return false;
     const rows = typeof this.store.all === 'function' ? (this.store.all('groupinvites') || []) : [];
     for (const inv of rows) {
-      if (!inv || !inv.inviteePubkey) continue;
-      if (!this.sameActor(inv.inviteePubkey, member)) continue;
-      if (inviteId && inv.inviteId && String(inv.inviteId) !== inviteId) continue;
+      if (!inv) continue;
+      if (inv.inviteePubkey) {
+        if (!this.sameActor(inv.inviteePubkey, member)) continue;
+        if (inviteId && inv.inviteId && String(inv.inviteId) !== inviteId) continue;
+      } else {
+        // Open invite (Group Share copies one with no invitee): whoever holds
+        // the code may join, but only under that exact invite id.
+        if (!inviteId || !inv.inviteId || String(inv.inviteId) !== inviteId) continue;
+      }
+      if (inv.expiresAt && Number(inv.expiresAt) < Date.now()) continue;
       const st = String(inv.status || 'pending');
       if (st === 'rejected') continue;
       if (inv.groupId && data.id && String(inv.groupId) !== String(data.id)) continue;
@@ -1088,7 +1150,7 @@ class GroupManager extends EventEmitter {
    * signer votes reach the group threshold (auto-adopts at threshold 1).
    * @param {object} opts
    * @param {string} opts.groupId
-   * @param {string} opts.action member.add | member.remove | update
+   * @param {string} opts.action member.add | member.remove | signer.promote | update
    * @param {string} opts.actor
    * @param {string} [opts.member]
    * @param {string} [opts.role]
@@ -1122,9 +1184,25 @@ class GroupManager extends EventEmitter {
           skipped: 'already-member'
         };
       }
+    } else if (action === 'signer.promote') {
+      if (!g0.isSigner(actor)) {
+        const e = new Error('forbidden: only signers may promote a member'); e.code = 'FORBIDDEN'; throw e;
+      }
+      const pubkey = String(opts.member || '').trim();
+      if (!Group.isValidPubkey(pubkey)) throw new Error('invalid member pubkey');
+      if (!this._memberMatch(g0, pubkey)) throw new Error('member is not in the group');
+      if (g0.isSigner(pubkey)) {
+        return {
+          group: g0.toJSON(),
+          proposal: null,
+          adopted: true,
+          change: null,
+          skipped: 'already-signer'
+        };
+      }
     } else if (action === 'member.remove') {
-      if (!this.sameActor(data.creator, actor)) {
-        const e = new Error('forbidden: only the creator may remove members'); e.code = 'FORBIDDEN'; throw e;
+      if (!g0.isSigner(actor)) {
+        const e = new Error('forbidden: only signers may remove members'); e.code = 'FORBIDDEN'; throw e;
       }
       const pubkey = String(opts.member || '').trim();
       if (this.sameActor(pubkey, data.creator)) throw new Error('creator cannot be removed');
@@ -1318,6 +1396,12 @@ class GroupManager extends EventEmitter {
           actor: change.actor,
           role: change.role
         });
+      } else if (change.action === 'signer.promote') {
+        this.emit('group:member-promoted', {
+          groupId: change.groupId,
+          pubkey: change.member,
+          actor: change.actor
+        });
       } else if (change.action === 'member.remove') {
         this.emit('group:member-removed', {
           groupId: change.groupId,
@@ -1355,21 +1439,26 @@ class GroupManager extends EventEmitter {
       (groupId && this.getGroup(groupId));
     if (!group) return { applied: false, skipped: 'group-unknown' };
 
-    const proposal = gcp.createProposalRecord({
-      id,
-      groupId: group.id,
-      contractId: group.contractId || contractId,
-      action: object.action,
-      member: object.member,
-      role: object.role,
-      patch: object.patch,
-      proposedBy: object.proposedBy || source,
-      createdAt: object.createdAt,
-      threshold: object.threshold || group.threshold,
-      via: object.via,
-      inviteId: object.inviteId,
-      invite: object.invite
-    });
+    let proposal;
+    try {
+      proposal = gcp.createProposalRecord({
+        id,
+        groupId: group.id,
+        contractId: group.contractId || contractId,
+        action: object.action,
+        member: object.member,
+        role: object.role,
+        patch: object.patch,
+        proposedBy: object.proposedBy || source,
+        createdAt: object.createdAt,
+        threshold: object.threshold || group.threshold,
+        via: object.via,
+        inviteId: object.inviteId,
+        invite: object.invite
+      });
+    } catch (err) {
+      return { applied: false, skipped: 'invalid', error: err.message };
+    }
     proposal.status = object.status === 'adopted' ? 'pending' : (object.status || 'pending');
     if (proposal.status === 'adopted') proposal.status = 'pending';
     this.store.put('groupchangeproposals', proposal.id, proposal);
@@ -1464,7 +1553,8 @@ class GroupManager extends EventEmitter {
    * @param {string} [opts.role] `'reader'` or `'signer'`
    */
   async addMember (groupId, pubkey, actor, opts = {}) {
-    const role = String(opts.role || 'signer').toLowerCase() === 'reader' ? 'reader' : 'signer';
+    const requested = opts.role == null || opts.role === '' ? 'reader' : String(opts.role).toLowerCase();
+    const role = requested === 'signer' ? 'signer' : 'reader';
     const result = this.proposeChange({
       groupId,
       action: 'member.add',
@@ -1477,7 +1567,58 @@ class GroupManager extends EventEmitter {
   }
 
   /**
-   * Propose removing a member (creator proposes; validators adopt).
+   * Tie a member's wallet cosigner key to their identity in a group. A claim
+   * about the member's own keys, so it applies at once (no vote) and is
+   * published as a GroupChange.
+   * @param {string} groupId
+   * @param {Object} record From `createGroupCosigner` (`member` must be `actor`).
+   * @param {string} actor Member identity pubkey.
+   * @returns {{ group: (Object|null), applied: boolean, skipped: (string|undefined) }}
+   */
+  setCosigner (groupId, record = {}, actor) {
+    const group = this.getGroup(groupId);
+    if (!group) throw new Error('group not found');
+    const change = {
+      id: this._id('gchg'),
+      action: 'cosigner.set',
+      groupId: group.id,
+      contractId: group.contractId || null,
+      actor,
+      member: record.member,
+      cosigner: record.cosigner,
+      proof: record.proof,
+      endorsement: record.endorsement,
+      network: record.network,
+      ts: new Date().toISOString()
+    };
+    const result = this.ingestGroupChange(change, actor);
+    if (result.applied) this.emit('group:local-change', change);
+    return result;
+  }
+
+  /**
+   * Propose promoting a reader to a federation signer. Any signer may propose
+   * it. The vault waits until the new signer has published a cosigner key.
+   * @param {string} groupId
+   * @param {string} pubkey
+   * @param {string} actor
+   * @param {Object} [opts]
+   * @returns {Promise<Object>}
+   */
+  async promoteMember (groupId, pubkey, actor, opts = {}) {
+    const result = this.proposeChange({
+      groupId,
+      action: 'signer.promote',
+      actor,
+      member: pubkey,
+      signature: opts.signature
+    });
+    return result.group;
+  }
+
+  /**
+   * Propose removing a member (a signer proposes; signers adopt). The creator
+   * cannot be removed. A signer who leaves also leaves the federation.
    * @param {string} groupId
    * @param {string} pubkey
    * @param {string} actor

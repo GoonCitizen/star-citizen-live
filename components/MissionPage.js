@@ -7,6 +7,7 @@
 
 const React = require('react');
 const { readOfflineMode } = require('../functions/offlineMode');
+const { currentViewer } = require('../functions/goonCitizenClientEnvironment');
 const RegisterEventLog = require('./RegisterEventLog');
 const { isMissionApprover } = require('../functions/missionRole');
 const {
@@ -52,9 +53,6 @@ const CSS = `
 
 const SATS = (n) => Number(n || 0).toLocaleString();
 
-function identityBridge () {
-  return (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.identity) || null;
-}
 
 function shortKey (pk) {
   return pk ? pk.slice(0, 12) + '…' : '—';
@@ -64,7 +62,6 @@ class MissionPage extends React.Component {
   constructor (props) {
     super(props);
     this.state = {
-      token: null,
       pubkey: null,
       mission: null,
       applications: [],
@@ -79,6 +76,7 @@ class MissionPage extends React.Component {
       groups: [],
       claimGroup: '',
       claimNote: '',
+      claimPayout: '',
       claimOpen: false,
       reviewNote: {},
       offlineMode: false
@@ -95,34 +93,14 @@ class MissionPage extends React.Component {
   }
 
   headers () {
-    const h = { 'Content-Type': 'application/json' };
-    if (this.state.token) h.Authorization = `Bearer ${this.state.token}`;
-    return h;
+    return { 'Content-Type': 'application/json' };
   }
 
   async boot () {
     const offline = await readOfflineMode();
     this.setState({ offlineMode: offline === true });
-    const b = identityBridge();
-    if (b) {
-      try {
-        const info = await b.get();
-        if (info && info.unlocked) {
-          const envelope = await b.signEnvelope({ intent: 'login', ts: new Date().toISOString() });
-          if (envelope && !envelope.error) {
-            const res = await fetch(`${BASE}/auth`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(envelope)
-            });
-            if (res.ok) {
-              const json = await res.json();
-              this.setState({ token: json.data.token, pubkey: json.data.pubkey });
-            }
-          }
-        }
-      } catch (_) { /* locked */ }
-    }
+    const viewer = await currentViewer();
+    if (viewer) this.setState({ pubkey: viewer.pubkey });
     await this.load();
   }
 
@@ -132,7 +110,8 @@ class MissionPage extends React.Component {
       this.setState({ loading: false, error: 'Missing mission id' });
       return;
     }
-    this.setState({ loading: true, error: null });
+    // Refreshes after an action keep the page up instead of blanking it.
+    this.setState({ loading: !this.state.mission });
     try {
       const [mRes, aRes, cRes, eRes, gRes] = await Promise.all([
         fetch(`${BASE}/missions/${encodeURIComponent(id)}`, { headers: this.headers() })
@@ -189,20 +168,10 @@ class MissionPage extends React.Component {
     const m = this.state.mission;
     if (!m || !claim) return;
     return this.act(async () => {
-      const b = identityBridge();
-      if (!b || !b.signMessage) throw new Error('Approval needs the desktop app (identity signing)');
-      const message = JSON.stringify({
-        action: 'mission.accept',
-        missionId: m.id,
-        claimId: claim.id,
-        claimantId: claim.claimantId,
-        completionGroupId: claim.completionGroupId || null
-      });
-      const signed = await b.signMessage(message);
-      if (signed.error) throw new Error(signed.error);
+      // The relay signs the canonical acceptance message with the local
+      // authority key (desktop); hosted relays still need signatures here.
       await this.post(`/claims/${claim.id}/validate`, {
         decision: 'approve',
-        signatures: { [signed.pubkey]: signed.signature },
         officerId: this.me(),
         note: (this.state.reviewNote[claim.id] || '').trim() || undefined
       });
@@ -245,7 +214,7 @@ class MissionPage extends React.Component {
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       const data = json.data || {};
       const url = shareClipboardText(data);
-      if (!url) throw new Error('no protocolUrl');
+      if (!url) throw new Error('This Fabric node did not return a share code. Try Share again.');
       const page = this.shareUrl();
       try {
         await navigator.clipboard.writeText(url);
@@ -276,6 +245,28 @@ class MissionPage extends React.Component {
     }
   }
 
+  /** Sign the payout with the local authority key; broadcast at threshold. */
+  async payOut (m, e, groupPayee) {
+    if (this.state.busy) return;
+    this.setState({ busy: true, error: null, notice: null });
+    try {
+      const toAddress = groupPayee
+        ? (e.payeeAddress || undefined)
+        : (this.state.payoutAddr.trim() || e.payeeAddress || undefined);
+      if (!e.payoutPsbt || (toAddress && e.payoutAddress && toAddress !== e.payoutAddress)) {
+        await this.post(`/missions/${m.id}/payout`, { toAddress });
+      }
+      const out = await this.post(`/missions/${m.id}/payout`, { sign: true, toAddress });
+      const notice = out && out.txid
+        ? 'Payout sent.'
+        : `Signed. ${out.threshold - out.signatures} more authority signature(s) needed before the payout is sent.`;
+      this.setState({ busy: false, notice, psbt: out && out.txid ? null : out });
+      await this.load();
+    } catch (err) {
+      this.setState({ busy: false, error: err.message });
+    }
+  }
+
   renderEscrow () {
     const m = this.state.mission;
     const e = m && m.escrow;
@@ -292,7 +283,10 @@ class MissionPage extends React.Component {
             ? React.createElement('code', null, e.payeeAddress)
             : React.createElement('span', { style: { color: 'var(--muted)' } }, '(unavailable)'))
         : null,
-      e.status === 'payable'
+      e.status === 'payable' && e.mode !== 'bitcoin'
+        ? React.createElement('div', { style: { color: 'var(--muted)' } }, 'Ledger obligation — settle the reward outside the app.')
+        : null,
+      e.status === 'payable' && e.mode === 'bitcoin'
         ? React.createElement('div', { className: 'mpage-row' },
           groupPayee
             ? null
@@ -307,20 +301,21 @@ class MissionPage extends React.Component {
               }
             }),
           React.createElement('button', {
-            className: 'mpage-btn ghost',
-            disabled: this.state.busy || (groupPayee && !e.payeeAddress),
-            onClick: () => this.act(async () => {
-              const toAddress = groupPayee
-                ? (e.payeeAddress || undefined)
-                : (this.state.payoutAddr.trim() || e.payeeAddress || undefined);
-              const built = await this.post(`/missions/${m.id}/payout`, { toAddress });
-              this.setState({ psbt: built.psbt || null });
-            }, 'Payout PSBT ready.')
-          }, groupPayee ? 'Build payout (group)' : 'Build payout')
+            className: 'mpage-btn',
+            disabled: this.state.busy || (groupPayee ? !e.payeeAddress : !(this.state.payoutAddr.trim() || e.payeeAddress)),
+            title: 'Sign with your unlocked authority identity and broadcast once enough authorities have signed',
+            onClick: () => this.payOut(m, e, groupPayee)
+          }, groupPayee ? 'Pay out to group wallet' : 'Pay out')
         )
         : null,
+      e.status === 'payable' && e.mode === 'bitcoin' && !groupPayee && e.payeeAddress
+        ? React.createElement('div', { style: { color: 'var(--muted)', fontSize: 12 } }, 'The claimant asked to be paid at ', React.createElement('code', null, e.payeeAddress), '. Leave the address blank to use it.')
+        : null,
       this.state.psbt
-        ? React.createElement('div', { className: 'mpage-code' }, 'PSBT: ', String(this.state.psbt).slice(0, 80), '…')
+        ? React.createElement('div', null,
+          React.createElement('div', { style: { color: 'var(--muted)', fontSize: 12 } },
+            `Signed by ${this.state.psbt.signatures} of ${this.state.psbt.threshold} authorities. Send this PSBT to another authority to sign, or sign it in your own wallet:`),
+          React.createElement('textarea', { className: 'mpage-code', readOnly: true, value: this.state.psbt.psbt, rows: 3, style: { width: '100%' } }))
         : null,
       e.status === 'paid' ? React.createElement('div', null, 'paid — txid ', React.createElement('code', null, e.payoutTxid)) : null
     );
@@ -473,6 +468,19 @@ class MissionPage extends React.Component {
                   color: 'var(--text)', borderRadius: 7, padding: '7px 10px', fontSize: 12
                 }
               }),
+              Number(m.reward) > 0 && !this.state.claimGroup
+                ? React.createElement(React.Fragment, null,
+                  React.createElement('div', { className: 'mpage-kv' }, 'Your Bitcoin payout address (optional)'),
+                  React.createElement('input', {
+                    value: this.state.claimPayout,
+                    onChange: (e) => this.setState({ claimPayout: e.target.value }),
+                    placeholder: 'bc1… / tb1… / bcrt1… — where the reward is paid',
+                    style: {
+                      background: 'var(--panel)', border: '1px solid var(--line)',
+                      color: 'var(--text)', borderRadius: 7, padding: '7px 10px', fontSize: 12
+                    }
+                  }))
+                : null,
               React.createElement('div', { className: 'mpage-kv' }, 'Completion group (optional)'),
               React.createElement('select', {
                 value: this.state.claimGroup,
@@ -494,9 +502,10 @@ class MissionPage extends React.Component {
                     await this.post(`/missions/${m.id}/claim`, {
                       claimantId: me,
                       note: this.state.claimNote.trim() || undefined,
-                      completionGroupId: this.state.claimGroup.trim() || undefined
+                      completionGroupId: this.state.claimGroup.trim() || undefined,
+                      payoutAddress: (!this.state.claimGroup && this.state.claimPayout.trim()) || undefined
                     });
-                    this.setState({ claimOpen: false, claimGroup: '', claimNote: '' });
+                    this.setState({ claimOpen: false, claimGroup: '', claimNote: '', claimPayout: '' });
                   }, 'Completion submitted — awaiting approval.')
                 }, 'Submit'),
                 React.createElement('button', {

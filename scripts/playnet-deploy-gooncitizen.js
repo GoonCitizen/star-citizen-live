@@ -37,6 +37,7 @@ const {
   acceptTrackedWithTokenCascade,
   hubRpcBase,
   productionPlaynetTarget,
+  playnetRegistryProblems,
   LOCAL_HUB_HTTP_DEFAULT,
   LOCAL_HUB_PEER_DEFAULT,
   hubRpc,
@@ -92,6 +93,52 @@ function summarizeTracked (list, contractId) {
     entry: hit,
     status: hitAccepted ? 'accepted' : (hitPending ? 'pending' : 'missing')
   };
+}
+
+async function readJson (url, body) {
+  const res = await fetch(url, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(20000)
+  });
+  if (!res.ok) throw new Error(`${url} HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * hub.fabric.pub and hub.goon.vc as registries. A split here is not a launch.
+ * @returns {Promise<string[]>}
+ */
+async function productionRegistryProblems () {
+  const origins = [
+    ['hub.fabric.pub', 'https://hub.fabric.pub'],
+    ['hub.goon.vc', 'https://hub.goon.vc']
+  ];
+  const hubs = [];
+  for (const [name, origin] of origins) {
+    try {
+      const [att, btc, block1] = await Promise.all([
+        readJson(`${origin}/services/peering/attestation`),
+        readJson(`${origin}/services/bitcoin`),
+        readJson(`${origin}/services/bitcoin`, { jsonrpc: '2.0', id: 1, method: 'getblockhash', params: [1] })
+      ]);
+      const claim = att.claim || {};
+      hubs.push({
+        name,
+        pubkey: att.issuer && att.issuer.publicKeyHex,
+        federationPubkey: claim.federationPubkey,
+        block1: block1 && block1.result
+      });
+    } catch (err) {
+      hubs.push({ name, error: err.message || String(err) });
+    }
+  }
+  const problems = playnetRegistryProblems(hubs);
+  for (const hub of hubs) {
+    if (hub.error) problems.push(`${hub.name} registry check failed: ${hub.error}`);
+  }
+  return problems;
 }
 
 function loadContract () {
@@ -191,6 +238,15 @@ async function main () {
     assertLocalRegistryTakeoverSafe(Object.assign({}, registryPlan, { posture }));
   }
 
+  let registryProblems = [];
+  if (production) {
+    registryProblems = await productionRegistryProblems();
+    if (registryProblems.length) {
+      console.error('[playnet:deploy] public Hubs are not one registry:');
+      for (const problem of registryProblems) console.error('[playnet:deploy]  - ' + problem);
+    }
+  }
+
   const gc = loadContract();
   console.log('[playnet:deploy] GoonCitizen', {
     source: gc.source,
@@ -203,7 +259,10 @@ async function main () {
   console.log('[playnet:deploy] tracked before', summarizeTracked(before, gc.contractId));
 
   if (checkOnly) {
-    process.exit(0);
+    process.exit(registryProblems.length ? 1 : 0);
+  }
+  if (registryProblems.length) {
+    throw new Error('refusing to publish on a split playnet');
   }
 
   const peerKey = loadPeerKeySettings();
@@ -228,8 +287,7 @@ async function main () {
     networking: true,
     peers,
     key: peerKey,
-    peersDb: null,
-    flushChainMinTrustedScore: -1
+    peersDb: null
   });
   peer.on('error', (err) => console.error('[playnet:deploy] peer error', err && err.message ? err.message : err));
   peer.on('warning', (w) => console.warn('[playnet:deploy] warning', w));
@@ -247,7 +305,7 @@ async function main () {
     throw new Error('no Fabric peer connections — cannot publish');
   }
 
-  const msg = Message.fromVector(['CONTRACT_PUBLISH', JSON.stringify(gc.definition)]).signWithKey(peer.key);
+  const msg = Message.fromLegacyBody('CONTRACT_PUBLISH', gc.definition).signWithKey(peer.key);
   if (typeof peer.broadcast === 'function') {
     peer.broadcast(msg.toBuffer());
   } else if (typeof peer.relayFrom === 'function') {

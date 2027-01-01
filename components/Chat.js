@@ -14,6 +14,7 @@ const React = require('react');
 const DeliverySync = require('./DeliverySync');
 const DiscordChatSettings = require('./DiscordChatSettings');
 const IdentityNotePanel = require('./IdentityNotePanel');
+const ContactStanding = require('./ContactStanding');
 const {
   matchSlashMenu,
   listSlashCommands,
@@ -172,6 +173,10 @@ const CSS = `
   .chat-mem .tag.bot{background:rgba(88,101,242,.15);color:#5865F2}
   .chat-msgs{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:10px}
   .chat-msg{position:relative}
+  .chat-older{text-align:center;color:var(--muted);font-size:12px}
+  .chat-older button{background:none;border:0;padding:2px 4px;color:var(--accent);font:inherit;cursor:pointer}
+  .chat-late{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:11.5px}
+  .chat-late::before,.chat-late::after{content:'';flex:1;border-top:1px solid var(--line)}
   .chat-msg.pinned{border-left:2px solid #f7931a;padding-left:8px;margin-left:-8px}
   .chat-msg.jump{outline:1px solid var(--accent);outline-offset:2px;border-radius:4px}
   .chat-msg .m{display:flex;gap:8px;align-items:baseline}
@@ -301,13 +306,15 @@ function shortKey (pk) {
   return pk ? pk.slice(0, 8) + '…' : '?';
 }
 
-function identityBridge () {
-  return (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.identity) || null;
-}
-
-function shortTime (ts) {
-  const m = String(ts || '').match(/T(\d{2}:\d{2})/);
-  return m ? m[1] : '';
+/** `15:02`, with the date when that was not today; UTC like the clock time. */
+function shortTime (ts, now = new Date()) {
+  const m = String(ts || '').match(/^(\d{4})-(\d{2}-\d{2})T(\d{2}:\d{2})/);
+  if (!m) return '';
+  const today = now.toISOString();
+  if (today.startsWith(`${m[1]}-${m[2]}`)) return m[3];
+  const options = { day: 'numeric', month: 'short', timeZone: 'UTC' };
+  if (!today.startsWith(m[1])) options.year = 'numeric';
+  return `${new Date(ts).toLocaleDateString(undefined, options)}, ${m[3]}`;
 }
 
 /** Match ChatManager.dmChannelKey (sorted pubkey pair). */
@@ -321,6 +328,21 @@ function dmChannelKey (a, b) {
 
 function isDiscordActor (id) {
   return !!parseDiscordActor(id);
+}
+
+/** Messages this recent arrive by themselves (services/ChatSync.js). */
+const CATCH_UP_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Discord keeps its own history. */
+function canLoadOlder (channel) {
+  return channel === 'global' || /^(group|dm):/.test(channel || '');
+}
+
+/** One channel's messages in order, each once; `newer` wins. */
+function mergeMessages (older, newer, channel) {
+  const byId = new Map();
+  for (const m of (older || []).concat(newer || [])) if (m && m.id && m.channel === channel) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.id < b.id ? -1 : 1));
 }
 
 const PREFERRED_CHANNEL_KEY = 'gc.chat.channel';
@@ -406,6 +428,7 @@ class Chat extends React.Component {
     this._timer = null;
     this._hoverTimer = null;
     this._msgsRef = React.createRef();
+    this._older = null; // channel whose older messages are on screen
     this._fileRef = React.createRef();
     this._memRefs = {};
     this._discordCatalogFetchedAt = 0;
@@ -629,6 +652,7 @@ class Chat extends React.Component {
       }
       return;
     }
+    const wanted = this.state.channel;
     try {
       await this.refreshDiscordCatalog(false);
       const discordDmUserId = parseDiscordDmChannel(this.state.channel);
@@ -636,6 +660,7 @@ class Chat extends React.Component {
         fetch(`${BASE}/chat/channels`).then((r) => r.json()),
         fetch(`${BASE}/chat/messages?channel=${encodeURIComponent(this.state.channel)}&limit=200`).then((r) => r.json())
       ]);
+      if (this.state.channel !== wanted) return;
       const fromApi = chRes.data || [];
       const keys = new Set(fromApi.map((c) => c.key));
       const channels = fromApi.concat(
@@ -672,6 +697,9 @@ class Chat extends React.Component {
       }
       const el = this._msgsRef.current;
       const pinned = el && (el.scrollHeight - el.scrollTop - el.clientHeight < 60);
+      if (this.state.channel !== wanted) return;
+      // The latest page moves on; what was loaded above it stays.
+      if (this._older === wanted) messages = mergeMessages(this.state.messages, messages, wanted);
       this.setState({ channels, messages, loading: false }, () => {
         if (pinned && this._msgsRef.current) this._msgsRef.current.scrollTop = this._msgsRef.current.scrollHeight;
       });
@@ -747,37 +775,12 @@ class Chat extends React.Component {
     window.location.href = `/profiles/${encodeURIComponent(key)}`;
   }
 
+  /**
+   * Bearer token, when the embedder holds one (a native client). Browsers send
+   * their Passport session cookie and the app's loopback calls need none.
+   */
   async ensureAuth () {
-    if (this.state.authToken) return this.state.authToken;
-    if (this.props.authToken) return this.props.authToken;
-    try {
-      const { readStoredSiteLoginToken } = require('../functions/goonCitizenClientEnvironment');
-      const siteTok = readStoredSiteLoginToken();
-      if (siteTok) {
-        this.setState({ authToken: siteTok });
-        return siteTok;
-      }
-    } catch (_) { /* ignore */ }
-    const bridge = identityBridge();
-    if (!bridge) return null;
-    try {
-      const info = await bridge.get();
-      if (!info || !info.unlocked || !bridge.signEnvelope) return null;
-      const envelope = await bridge.signEnvelope({ intent: 'login', ts: new Date().toISOString() });
-      if (!envelope || envelope.error) return null;
-      const res = await fetch(`${BASE}/auth`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(envelope)
-      });
-      if (!res.ok) return null;
-      const json = await res.json();
-      const token = json.data && json.data.token;
-      if (token) this.setState({ authToken: token });
-      return token || null;
-    } catch (_) {
-      return null;
-    }
+    return this.state.authToken || this.props.authToken || null;
   }
 
   async openInvitePicker () {
@@ -1458,6 +1461,74 @@ class Chat extends React.Component {
     return (this.state.messages || []).filter((m) => m && m.pinned === true);
   }
 
+  /**
+   * Show the messages before the oldest one on screen: first those kept here,
+   * then, further back than the automatic catch-up reaches, those others have.
+   */
+  async loadOlder () {
+    const channel = this.state.channel;
+    if (this._loadingOlder || !canLoadOlder(channel)) return;
+    this._loadingOlder = true;
+    this._older = channel;
+    const known = new Set(this.state.messages.map((m) => m.id));
+    const before = (this.state.messages[0] && this.state.messages[0].ts) || new Date().toISOString();
+    const page = async (range) => {
+      const res = await fetch(`${BASE}/chat/messages?channel=${encodeURIComponent(channel)}&before=${encodeURIComponent(before)}${range}`);
+      const rows = ((await res.json()).data || []).filter((m) => !known.has(m.id));
+      if (this.state.channel === channel && rows.length) this.showOlder(rows, channel);
+      return rows;
+    };
+    this.setState({ older: { channel, state: 'loading' } });
+    let state = null;
+    try {
+      const local = await page('&limit=100');
+      const reaches = local.length ? Date.parse(local[0].ts) : 0;
+      let found = local.length;
+      if (channel !== 'global' && reaches < Date.now() - CATCH_UP_MS) {
+        const token = await this.ensureAuth().catch(() => null);
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(`${BASE}/chat/history`, { method: 'POST', headers, body: JSON.stringify({ channel, before }) });
+        const answer = (await res.json()).data || {};
+        if (answer.added) found += (await page(local.length ? `&since=${encodeURIComponent(local[0].ts)}&limit=1000` : '&limit=100')).length;
+        if (!found) state = answer.connected ? 'none' : 'offline';
+      } else if (!found) state = 'none';
+    } catch (_) { state = 'offline'; }
+    this._loadingOlder = false;
+    if (this.state.channel === channel) this.setState({ older: { channel, state } });
+  }
+
+  /** Add rows above without moving what is being read. */
+  showOlder (rows, channel) {
+    const el = this._msgsRef.current;
+    const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
+    this.setState((s) => ({ messages: mergeMessages(rows, s.messages, channel) }), () => {
+      const now = this._msgsRef.current;
+      if (now) now.scrollTop = now.scrollHeight - fromBottom;
+    });
+  }
+
+  onMessagesScroll (e) {
+    const older = this.state.older;
+    const ended = older && older.channel === this.state.channel && older.state;
+    if (e.currentTarget.scrollTop < 80 && this.state.messages.length && !ended) this.loadOlder();
+  }
+
+  renderOlder () {
+    const channel = this.state.channel;
+    if (this.state.loading || !canLoadOlder(channel)) return null;
+    const state = this.state.older && this.state.older.channel === channel ? this.state.older.state : null;
+    if (state === 'loading') return React.createElement('div', { className: 'chat-older' }, 'Looking for older messages…');
+    if (state === 'none' && channel === 'global') return null;
+    const said = {
+      none: 'No older messages for you from anyone online.',
+      offline: 'Not connected, so older messages can\'t be fetched.'
+    }[state];
+    return React.createElement('div', { className: 'chat-older' },
+      said ? said + ' ' : null,
+      React.createElement('button', { type: 'button', onClick: () => this.loadOlder() }, said ? 'Try again' : 'Load older messages'));
+  }
+
   jumpToPinned (id) {
     const messageId = String(id || '');
     if (!messageId) return;
@@ -1500,6 +1571,16 @@ class Chat extends React.Component {
         : React.createElement('div', { className: 'chat-pins-empty' },
           'No pinned messages in this channel yet — use 📌 on a row.')
     );
+  }
+
+  /** Messages that came in after the fact stand under a line saying so, for a day. */
+  renderMessages (messages) {
+    const late = (m) => !!(m && m.lateAt && Date.now() - Date.parse(m.lateAt) < 24 * 60 * 60 * 1000);
+    return messages.flatMap((m, i) => {
+      const row = this.renderMessage(m);
+      if (!late(m) || late(messages[i - 1])) return [row];
+      return [React.createElement('div', { className: 'chat-late', key: 'late-' + m.id }, 'While you were away'), row];
+    });
   }
 
   renderMessage (m) {
@@ -1662,6 +1743,7 @@ class Chat extends React.Component {
         }, 'Profile')
       ),
       this.renderPeopleOverlap(pubkey),
+      React.createElement(ContactStanding, { actor: pubkey, authToken: this.state.authToken }),
       React.createElement(IdentityNotePanel, {
         actor: pubkey,
         handle: nickname || m.handle,
@@ -1757,6 +1839,7 @@ class Chat extends React.Component {
       )
       : null,
     this.renderPeopleOverlap(pubkey),
+    isSelf ? null : React.createElement(ContactStanding, { actor: pubkey, authToken: this.state.authToken }),
     React.createElement(IdentityNotePanel, {
       actor: pubkey,
       handle: nickname || m.handle,
@@ -2375,9 +2458,10 @@ class Chat extends React.Component {
           })
           : React.createElement(React.Fragment, null,
             this.state.pinsOpen ? this.renderPinsDrawer() : null,
-            React.createElement('div', { className: 'chat-msgs', ref: this._msgsRef },
+            React.createElement('div', { className: 'chat-msgs', ref: this._msgsRef, onScroll: (e) => this.onMessagesScroll(e) },
+              this.renderOlder(),
               this.state.messages.length
-                ? this.state.messages.map((m) => this.renderMessage(m))
+                ? this.renderMessages(this.state.messages)
                 : React.createElement('div', { className: 'chat-empty' },
                   this.state.loading
                     ? 'loading…'
@@ -2467,6 +2551,6 @@ class Chat extends React.Component {
 
 }
 
-Chat.CSS = CSS + '\n' + (DiscordChatSettings.CSS || '') + '\n' + (IdentityNotePanel.CSS || '');
+Chat.CSS = CSS + '\n' + (DiscordChatSettings.CSS || '') + '\n' + (IdentityNotePanel.CSS || '') + '\n' + ContactStanding.CSS;
 
 module.exports = Chat;

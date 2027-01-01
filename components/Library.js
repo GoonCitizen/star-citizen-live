@@ -10,6 +10,7 @@
  */
 
 const React = require('react');
+const { visibleInterval } = require('../functions/visibleInterval');
 
 const BASE = '/services/star-citizen';
 
@@ -65,12 +66,12 @@ class Library extends React.Component {
       viewing: null, // snapshot record in the overlay
       busy: false
     };
-    this._timer = null;
+    this._stopTimer = null;
   }
 
   componentDidMount () {
     this.load();
-    this._timer = setInterval(() => this.load(), 15000);
+    this._stopTimer = visibleInterval(() => this.load(), 15000);
     this._onKey = (e) => {
       if (!this.state.viewing) return;
       if (e.key === 'Escape') this.setState({ viewing: null });
@@ -80,7 +81,7 @@ class Library extends React.Component {
   }
 
   componentWillUnmount () {
-    if (this._timer) clearInterval(this._timer);
+    if (this._stopTimer) this._stopTimer();
     window.removeEventListener('keydown', this._onKey);
   }
 

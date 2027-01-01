@@ -87,7 +87,7 @@ class VoiceSettingsPanel extends React.Component {
       this.props.hideIntro
         ? null
         : React.createElement('div', { className: 'd' },
-          'Federation group voice. Default is push-to-talk (Shift+Tab), captured while another app is focused. Signaling uses public Hub hub.fabric.pub; audio is peer-to-peer. Discord voice is a later bridge.'),
+          'Federation group voice. Default is push-to-talk (Shift+Tab), captured while another app is focused. Calls are set up over the group\'s own network, sealed to each player; audio goes directly between players. Discord voice is a later bridge.'),
       React.createElement('label', {
         style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, cursor: disabled ? 'default' : 'pointer', marginBottom: 8 }
       },

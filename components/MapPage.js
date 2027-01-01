@@ -1,11 +1,15 @@
 'use strict';
 
 /**
- * Dashboard Map tab — hosts the continuous UniverseMap browser.
+ * Dashboard Map tab: the continuous UniverseMap browser, and the Intel view
+ * (`#map?view=intel&id=`; old `#intel` links open it too). Current threats are
+ * listed beside the map and ringed on it.
  */
 
 const React = require('react');
 const UniverseMap = require('./UniverseMap');
+const Intel = require('./Intel');
+const { readAppHash, setAppHash } = require('../functions/appHash');
 
 const BASE = '/services/star-citizen';
 
@@ -17,6 +21,11 @@ function locationHref (slug) {
 
 const CSS = `
   .mmap{padding:12px 14px;display:grid;gap:14px}
+  .mmap-views{display:flex;gap:6px;padding:12px 14px 0}
+  .mmap-view{background:var(--panel2);border:1px solid var(--line);color:var(--muted);border-radius:7px;
+    padding:5px 14px;font-size:12.5px;font-family:inherit;cursor:pointer}
+  .mmap-view.on{color:var(--text);border-color:var(--accent)}
+  .mmap-more{justify-self:start;background:none;border:none;padding:0;color:var(--accent);font:inherit;font-size:12.5px;cursor:pointer}
   .mmap-hero{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
   .mmap-hero h1{margin:0 0 6px;font-size:18px}
   .mmap-hero .sub{color:var(--muted);font-size:13px;line-height:1.55;max-width:62em}
@@ -54,6 +63,13 @@ function systemCodeFromLoc (loc, fallback) {
   return fallback || 'STANTON';
 }
 
+/** Which view the address asks for. */
+function viewFromHash () {
+  const { path, query } = readAppHash();
+  const intel = path === 'intel' || (path === 'map' && query.view === 'intel');
+  return { view: intel ? 'intel' : 'map', recordId: (intel && query.id) || null };
+}
+
 class MapPage extends React.Component {
   constructor (props) {
     super(props);
@@ -61,6 +77,9 @@ class MapPage extends React.Component {
       query: '',
       locations: [],
       reports: [],
+      threats: [],
+      view: this.props.intel ? viewFromHash().view : 'map',
+      recordId: viewFromHash().recordId,
       error: null,
       mapFocus: {
         scale: 'galaxy',
@@ -70,14 +89,53 @@ class MapPage extends React.Component {
       }
     };
     this._searchTimer = null;
+    this._hash = typeof window === 'undefined' ? '' : window.location.hash;
+    this._onHash = () => this.followHash();
   }
 
   componentDidMount () {
     this.loadBrowse('');
     this.loadReports();
+    this.loadThreats();
+    window.addEventListener('hashchange', this._onHash);
+  }
+
+  // Search and the Map button replace the address without a hashchange event.
+  componentDidUpdate (prev) {
+    this.followHash();
+    if (this.props.intel && !prev.intel) {
+      this.setState(viewFromHash());
+      this.loadThreats();
+    }
+  }
+
+  followHash () {
+    if (window.location.hash === this._hash) return;
+    this._hash = window.location.hash;
+    const path = readAppHash().path;
+    if (path !== 'map' && path !== 'intel') return;
+    const next = viewFromHash();
+    if (next.view === 'map') this.loadThreats();
+    this.setState(next);
+  }
+
+  showView (view) {
+    setAppHash('map', view === 'map' ? {} : { view });
+  }
+
+  async loadThreats () {
+    if (!this.props.intel) return;
+    try {
+      const res = await fetch(`${BASE}/intel/board`, { cache: 'no-store' });
+      const j = res.ok ? await res.json() : {};
+      this.setState({ threats: (j.data && j.data.locations) || [] });
+    } catch (_) {
+      this.setState({ threats: [] });
+    }
   }
 
   componentWillUnmount () {
+    window.removeEventListener('hashchange', this._onHash);
     if (this._searchTimer) clearTimeout(this._searchTimer);
   }
 
@@ -148,9 +206,53 @@ class MapPage extends React.Component {
     openLocation(loc);
   }
 
+  renderViews () {
+    if (!this.props.intel) return null;
+    const { view, threats } = this.state;
+    return React.createElement('div', { className: 'mmap-views' },
+      [['map', 'Map'], ['intel', 'Intel' + (threats.length ? ` (${threats.length})` : '')]].map(([key, label]) =>
+        React.createElement('button', {
+          key,
+          type: 'button',
+          className: 'mmap-view' + (view === key ? ' on' : ''),
+          'aria-pressed': view === key,
+          title: key === 'intel' ? 'Bookmarks, contact reports, and notes' : undefined,
+          onClick: () => this.showView(key)
+        }, label)));
+  }
+
+  renderThreats () {
+    if (!this.props.intel) return null;
+    const threats = this.state.threats;
+    return React.createElement('section', { className: 'mmap-panel' },
+      React.createElement('h2', null, 'Current threats'),
+      React.createElement('div', { className: 'body' },
+        threats.length
+          ? React.createElement('ul', { className: 'mmap-list' },
+            threats.slice(0, 6).map((row, i) => React.createElement('li', { key: row.location ? row.location.slug : 'unknown-' + i },
+              React.createElement('button', {
+                type: 'button',
+                className: 'mmap-row',
+                onClick: () => (row.location ? openLocation(row.location) : this.showView('intel'))
+              },
+              React.createElement('span', { className: 'n' }, row.location ? row.location.name : 'Unknown location'),
+              React.createElement('span', { className: 'meta' },
+                [row.threat === 'none' ? null : row.threat, `${row.reports} report${row.reports === 1 ? '' : 's'}`]
+                  .filter(Boolean).join(' · '))))))
+          : React.createElement('div', { className: 'mmap-empty' }, 'No current contact reports.'),
+        React.createElement('button', {
+          type: 'button', className: 'mmap-more', onClick: () => this.showView('intel')
+        }, 'Reports, bookmarks, and notes →')));
+  }
+
   render () {
     const q = this.state.query;
-    return React.createElement('div', { className: 'mmap' },
+    if (this.props.intel && this.state.view === 'intel') {
+      return React.createElement('div', null,
+        this.renderViews(),
+        React.createElement(Intel, { recordId: this.state.recordId }));
+    }
+    return React.createElement('div', null, this.renderViews(), React.createElement('div', { className: 'mmap' },
       React.createElement('section', { className: 'mmap-hero' },
         React.createElement('h1', null, 'Map'),
         React.createElement('div', { className: 'sub' },
@@ -165,6 +267,7 @@ class MapPage extends React.Component {
           React.createElement('div', { className: 'body' },
             React.createElement(UniverseMap, {
               height: 400,
+              threats: this.state.threats,
               focus: this.state.mapFocus,
               onNavigate: (nav) => this.focusMap(nav),
               onOpenLocation: (pt) => openLocation(pt)
@@ -172,6 +275,7 @@ class MapPage extends React.Component {
           )
         ),
         React.createElement('div', { style: { display: 'grid', gap: 12 } },
+          this.renderThreats(),
           React.createElement('section', { className: 'mmap-panel' },
             React.createElement('h2', null, 'Find a location'),
             React.createElement('div', { className: 'body' },
@@ -221,7 +325,7 @@ class MapPage extends React.Component {
           )
         )
       )
-    );
+    ));
   }
 }
 
